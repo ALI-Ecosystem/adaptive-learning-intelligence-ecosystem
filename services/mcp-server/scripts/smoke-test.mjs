@@ -117,17 +117,50 @@ try {
     /Save for Later is independent of ALI learning modes and learning-event capture/,
   ];
   for (const rule of initializationModeRules) assert.match(init.result.instructions, rule);
+  const bilingualUserFacingText = [
+    [
+      'Lumilo is connected to this conversation. The default is normal mode with passive learning capture; you can request materials-only mode, personalized learning, or a combination of both.',
+      'Lumilo מחובר לשיחה. ברירת המחדל היא מצב רגיל עם קליטת למידה פסיבית; אפשר לבקש מצב חומרי לימוד, למידה מותאמת אישית, או שילוב ביניהם.',
+    ],
+    [
+      'I found partial information about this topic in the approved learning materials. Would you like me to complete the missing part using general knowledge?',
+      'מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?',
+    ],
+    [
+      'No approved learning material was found for this topic. Would you like to continue with an explanation based on general knowledge?',
+      'לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?',
+    ],
+    ['Yes, continue with general knowledge', 'כן, המשך עם ידע כללי'],
+    ['No, stay within the learning materials', 'לא, הישאר במסגרת חומרי הלמידה'],
+    [
+      'The following explanation is based on general knowledge, not on Lumilo-approved learning materials.',
+      'ההסבר הבא מבוסס על ידע כללי, ולא על חומרי לימוד מאושרים של Lumilo.',
+    ],
+    [
+      "Okay, I'll stay within the learning materials and won't use general knowledge for this request.",
+      'בסדר, נשאר במסגרת חומרי הלמידה ולא אשתמש בידע כללי לבקשה הזו.',
+    ],
+    ['Lumilo is now using <MODE>.', 'Lumilo פועל כעת במצב <MODE>.'],
+  ];
+  assert.match(init.result.instructions, /RESPONSE LANGUAGE:/);
+  assert.match(init.result.instructions, /Select one language version[^.]*; do not show both/);
+  assert.match(init.result.instructions, /Do not translate or alter technical identifiers, learning-mode constants, tool names, source IDs or persisted data/);
+  for (const [english, hebrew] of bilingualUserFacingText) {
+    assert.ok(init.result.instructions.includes(english), 'Missing English user-facing guidance: ' + english);
+    assert.ok(init.result.instructions.includes(hebrew), 'Missing Hebrew user-facing guidance: ' + hebrew);
+  }
   for (const text of [
-    'לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?',
-    'מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?',
-    'כן, המשך עם ידע כללי',
-    'לא, הישאר במסגרת חומרי הלמידה',
     'send_user_message_question_reply',
     'Lumilo מצב רגיל',
+    'Lumilo, use default mode',
     'Lumilo הפעל מצב חומרי לימוד',
+    'Lumilo, enable materials-only mode',
     'Lumilo הפעל למידה מותאמת אישית',
+    'Lumilo, enable personalized learning',
     'Lumilo הפעל למידה מותאמת מחומרי לימוד',
+    'Lumilo, enable personalized learning from approved materials',
     'Lumilo מה המצב הנוכחי?',
+    'Lumilo, what is the current mode?',
   ]) {
     assert.ok(init.result.instructions.includes(text), 'Missing initial mode or permission guidance: ' + text);
   }
@@ -200,6 +233,9 @@ try {
     assert.equal(reply.result.content.length, 1);
     assert.equal(reply.result.content[0].type, 'text');
     assert.match(reply.result.content[0].text, new RegExp(`^SELECTED LEARNING MODE: ${mode}`));
+    assert.match(reply.result.content[0].text, /RESPONSE LANGUAGE:/);
+    assert.match(reply.result.content[0].text, /Use English for an English conversation or request and Hebrew for a Hebrew conversation or request/);
+    assert.match(reply.result.content[0].text, /Lumilo is now using <MODE>\.[\s\S]*Lumilo פועל כעת במצב <MODE>\./);
     assert.match(reply.result.content[0].text, /SHARED CAPTURE, PRIVACY AND EVIDENCE RULES/);
     assert.match(reply.result.content[0].text, /CLIENT RELIABILITY LIMITS/);
     for (const unrelatedCatalogHeading of ['\nDEFAULT:\n', '\nMATERIALS_ONLY:\n', '\nPERSONALIZED:\n', '\nPERSONALIZED_MATERIALS:\n']) {
@@ -219,6 +255,12 @@ try {
   assert.match(modeRefreshes.MATERIALS_ONLY, /Do not call getLearningGuidance/);
   assert.match(modeRefreshes.MATERIALS_ONLY, /FULL COVERAGE:/);
   assert.match(modeRefreshes.MATERIALS_ONLY, /Permission applies to this request only/);
+  for (const [english, hebrew] of bilingualUserFacingText.slice(1, 7)) {
+    assert.ok(modeRefreshes.MATERIALS_ONLY.includes(english));
+    assert.ok(modeRefreshes.MATERIALS_ONLY.includes(hebrew));
+    assert.ok(modeRefreshes.PERSONALIZED_MATERIALS.includes(english));
+    assert.ok(modeRefreshes.PERSONALIZED_MATERIALS.includes(hebrew));
+  }
   assert.doesNotMatch(modeRefreshes.MATERIALS_ONLY, /PERSONALIZED TEACHING:/);
   assert.match(modeRefreshes.PERSONALIZED, /Call getLearningGuidance/);
   assert.match(modeRefreshes.PERSONALIZED, /General knowledge is allowed/);

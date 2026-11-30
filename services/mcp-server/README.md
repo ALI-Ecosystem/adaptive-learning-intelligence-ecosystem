@@ -191,14 +191,24 @@ Selecting a named mode replaces the previous mode. For backward compatibility,
 a standalone `Lumilo כבה מצב חומרי לימוד` (or the legacy `ALI` form) returns to
 **DEFAULT**. Quoted commands,
 examples and discussion do not activate a mode. Ambiguous requests require
-clarification without changing state, and actual changes receive a brief
-confirmation. A command combined with an educational question applies the new mode
-to that question.
+clarification without changing state, and actual changes receive a brief confirmation
+in the current conversation language. A command combined with an educational
+question applies the new mode to that question.
 
-The first relevant learning interaction may include one short introduction:
-Lumilo is connected; passive capture is the default, and materials-only, personalized
-or combined learning can be requested. It is not a discovery question and is not
-repeated after an introduction or mode-control acknowledgement.
+All user-facing Lumilo messages follow the current conversation or request language.
+English conversations receive English messages and Hebrew conversations receive
+Hebrew messages. This includes the one-time introduction, mode confirmations and
+status or clarification replies, material availability and retrieval errors,
+permission questions and options, and YES/NO follow-ups. A short permission reply
+retains the language of its pending question and original request. Technical
+identifiers, learning-mode constants, tool names, source IDs and persisted data are
+not translated. The policy contains equivalent English and Hebrew wording for
+required messages, and the client selects one version rather than showing both.
+
+The first relevant learning interaction may include one short introduction in that
+language: Lumilo is connected; passive capture is the default, and materials-only,
+personalized or combined learning can be requested. It is not a discovery question
+and is not repeated after an introduction or mode-control acknowledgement.
 
 The server-level initialization `instructions` contain the complete capture,
 privacy, evidence, four-mode, material-permission, personalized-guidance and Save
@@ -223,11 +233,11 @@ general knowledge. Codex must assess actual coverage, cite relevant section
 identifiers and must not substitute direct file reads, web search or unrelated
 repository files.
 
-With no coverage (or a retrieval error), the question remains:
-"לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?"
-With partial coverage, it remains:
-"מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?"
-Options remain "כן, המשך עם ידע כללי" / "לא, הישאר במסגרת חומרי הלמידה".
+With no coverage (or a retrieval error), the question asks whether to continue with
+general knowledge. With partial coverage, it asks whether to complete the missing
+part with general knowledge. The exact prompt and YES/NO options are provided in
+both English and Hebrew in the server instructions, and the client selects the
+version matching the current conversation or request.
 YES applies only to the pending original request; NO withholds unsupported content.
 Both preserve the current materials-based mode. Typed and interactive replies are
 accepted only in the context of a pending permission question.
@@ -267,10 +277,11 @@ Tool schemas, source references, approved-material retrieval, one-request permis
 behavior and the simulated guidance fixture remain independent.
 
 Automated tests can verify schemas, registrations, comprehensive initialization,
-focused per-mode policy text, ordinary-response shape and deterministic retrieval.
-They cannot prove that a live model selected, remembered,
-invoked or followed the expected tools. Those behaviors require a fresh Codex
-conversation and inspection of the actual tool-call trace.
+focused per-mode policy text, both language variants, ordinary-response shape and
+deterministic retrieval. They cannot prove that a live model selected, remembered,
+invoked or followed the expected tools or selected the correct language variant.
+Those behaviors require a fresh Codex conversation and inspection of the actual
+tool-call trace.
 
 ### Manual Codex mode checks
 
@@ -327,12 +338,12 @@ ordinary-interaction row measures only the behavioral instruction overhead.
 
 | Instruction payload | Before UTF-8 bytes | After UTF-8 bytes | Estimated tokens before | Estimated tokens after |
 |---|---:|---:|---:|---:|
-| Initialization | 8,605 | 16,011 | 2,131 | 3,882 |
+| Initialization | 8,605 | 18,484 | 2,131 | 4,497 |
 | Each ordinary interaction | 9,180 | 0 | 2,193 | 0 |
-| `DEFAULT` refresh | n/a | 1,609 | n/a | 403 |
-| `MATERIALS_ONLY` refresh | n/a | 6,092 | n/a | 1,447 |
-| `PERSONALIZED` refresh | n/a | 2,170 | n/a | 543 |
-| `PERSONALIZED_MATERIALS` refresh | n/a | 6,897 | n/a | 1,648 |
+| `DEFAULT` refresh | n/a | 2,712 | n/a | 676 |
+| `MATERIALS_ONLY` refresh | n/a | 8,095 | n/a | 1,945 |
+| `PERSONALIZED` refresh | n/a | 3,273 | n/a | 816 |
+| `PERSONALIZED_MATERIALS` refresh | n/a | 8,900 | n/a | 2,146 |
 
 For a concrete cumulative estimate, assume 10 interactions include one switch to
 `MATERIALS_ONLY`; 50 include switches to `MATERIALS_ONLY`, `PERSONALIZED` and
@@ -342,9 +353,9 @@ count initialization plus repeated old guidance or the selected new refreshes:
 
 | Learning interactions | Assumed switches | Before exact bytes / estimated tokens | After exact bytes / estimated tokens |
 |---:|---:|---:|---:|
-| 10 | 1 | 100,405 / 24,056 | 22,103 / 5,328 |
-| 50 | 3 | 467,605 / 111,756 | 25,882 / 6,273 |
-| 100 | 5 | 926,605 / 221,381 | 34,949 / 8,463 |
+| 10 | 1 | 100,405 / 24,056 | 26,579 / 6,442 |
+| 50 | 3 | 467,605 / 111,756 | 32,564 / 7,932 |
+| 100 | 5 | 926,605 / 221,381 | 44,737 / 10,894 |
 
 The before values were captured from the pre-change server with the same protocol
 measurement script shape. Client prompt construction may duplicate, omit or transform
