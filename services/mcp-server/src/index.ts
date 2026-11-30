@@ -4,6 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as z from 'zod/v4';
+import {
+  ApprovedLearningMaterialUnavailableError,
+  loadApprovedLearningMaterial,
+} from './approved-learning-material.js';
 import { learningEventSchema } from './learning-event.js';
 import { learningModeGuidance, learningModeInstructions } from './learning-modes.js';
 
@@ -48,6 +53,40 @@ serveStdio(() => {
     } catch {
       process.stderr.write('[whenActive] Could not persist activation.\n');
       return { isError: true, content: [{ type: 'text' as const, text: 'Could not persist activation.' }] };
+    }
+  });
+
+  server.registerTool('getApprovedLearningMaterial', {
+    description:
+      'Return the complete fixed approved-learning-material.md fixture for ALI MATERIALS_ONLY source grounding. The result contains source metadata followed by the exact Markdown source. This read-only tool accepts no paths or search query, does not supplement the material, and is independent from whenActive learning-event capture.',
+    inputSchema: z.strictObject({}),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  }, async () => {
+    try {
+      const material = await loadApprovedLearningMaterial();
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({
+              sourceFilename: material.sourceFilename,
+              sectionIdentifiers: material.sectionIdentifiers,
+            }),
+          },
+          { type: 'text' as const, text: material.content },
+        ],
+      };
+    } catch (error) {
+      const message = error instanceof ApprovedLearningMaterialUnavailableError
+        ? error.message
+        : 'Approved learning material is unavailable.';
+      process.stderr.write('[getApprovedLearningMaterial] Could not read approved material.\n');
+      return { isError: true, content: [{ type: 'text' as const, text: message }] };
     }
   });
 
