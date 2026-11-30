@@ -14,7 +14,8 @@
     "test:smoke": "node scripts/smoke-test.mjs",
     "test:approved-material": "node scripts/approved-material-test.mjs",
     "test:learning-guidance": "node scripts/learning-guidance-test.mjs",
-    "test:saved-for-later": "node scripts/saved-for-later-test.mjs"
+    "test:saved-for-later": "node scripts/saved-for-later-test.mjs",
+    "measure:instructions": "node scripts/instruction-size-report.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

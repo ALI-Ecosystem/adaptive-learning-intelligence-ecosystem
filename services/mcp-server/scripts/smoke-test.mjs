@@ -73,26 +73,78 @@ try {
   for (const field of ['topics.domain', 'topics.parent_topic', 'topics.concepts', 'knowledge_assessment[].concept', 'recommendations.topics[].concept', 'recommendations.practice_questions[].concept']) {
     assert.ok(init.result.instructions.includes(field), 'Naming guidance must cover ' + field);
   }
-  assert.match(init.result.instructions, /Call recordLearningInteraction for relevant learning interactions, Lumilo or legacy ALI mode commands, mode-status inquiries/);
+  assert.match(init.result.instructions, /call recordLearningInteraction for relevant learning interactions, Lumilo or legacy ALI mode commands, mode-status inquiries/);
   assert.match(init.result.instructions, /new conversation defaults to DEFAULT/);
   assert.match(init.result.instructions, /use interaction.answer = null when no answer is available or permitted/);
-  assert.match(init.result.instructions, /MATERIALS_ONLY requires getApprovedLearningMaterial for each new educational request and never calls getLearningGuidance/);
-  assert.match(init.result.instructions, /PERSONALIZED requires getLearningGuidance for each new educational request and does not require approved material/);
-  assert.match(init.result.instructions, /PERSONALIZED_MATERIALS requires both retrieval tools/);
-  assert.match(init.result.instructions, /Never call it in DEFAULT or MATERIALS_ONLY/);
-  assert.match(init.result.instructions, /Guidance never bypasses learner intent, privacy, source restrictions or YES\/NO decisions/);
+  assert.match(init.result.instructions, /MATERIALS_ONLY:\nCall getApprovedLearningMaterial before answering each new educational request/);
+  assert.match(init.result.instructions, /PERSONALIZED:\nCall getLearningGuidance with the topic before answering each new educational request/);
+  assert.match(init.result.instructions, /PERSONALIZED_MATERIALS:\nCall both getApprovedLearningMaterial and getLearningGuidance/);
+  assert.match(init.result.instructions, /MATERIALS_ONLY:[\s\S]*?Do not call getLearningGuidance/);
+  assert.match(init.result.instructions, /Guidance is not a factual source and cannot bypass learner intent, privacy/);
+  const initializationModeRules = [
+    /Every new conversation defaults to DEFAULT/,
+    /Every new conversation defaults to DEFAULT[\s\S]*?reuse another conversation's state/,
+    /Normal\/default answers => DEFAULT/,
+    /Materials-only learning => MATERIALS_ONLY/,
+    /Personalized learning => PERSONALIZED/,
+    /explicit combination of personalized and materials-only learning => PERSONALIZED_MATERIALS/,
+    /standalone request to disable materials-only mode => DEFAULT/,
+    /A named selection replaces the previous mode entirely/,
+    /Status inquiries report the mode from conversation context without changing it/,
+    /commands addressed to Lumilo and the legacy ALI prefix/,
+    /Ambiguous requests require a short clarification without changing the current mode/,
+    /call getLearningModeInstructions with the selected mode/,
+    /already-active mode, avoid the refresh unless conversation context is uncertain/,
+    /DEFAULT:\nAnswer normally[\s\S]*?Do not call getLearningGuidance[\s\S]*?Do not automatically call getApprovedLearningMaterial/,
+    /MATERIALS_ONLY:\nCall getApprovedLearningMaterial[\s\S]*?Do not call getLearningGuidance/,
+    /PERSONALIZED:\nCall getLearningGuidance[\s\S]*?Approved-material retrieval is not required/,
+    /PERSONALIZED_MATERIALS:\nCall both getApprovedLearningMaterial and getLearningGuidance/,
+    /Guidance is not a factual source and cannot bypass learner intent, privacy/,
+    /SIMULATED \/ FICTIONAL, never as verified information about the real learner/,
+    /FULL COVERAGE:[\s\S]*?Add no unsupported facts/,
+    /PARTIAL COVERAGE:[\s\S]*?do not fill the gap first/,
+    /NO COVERAGE OR RETRIEVAL ERROR:[\s\S]*?Do not answer from general knowledge/,
+    /direct workspace-file access, web search or an unrelated repository file/,
+    /topic-name match alone is not sufficient coverage/,
+    /YES: Do not repeat[\s\S]*?Permission applies to this request only/,
+    /NO: Do not repeat[\s\S]*?Retain the current learning mode/,
+    /Treat these as permission only when context establishes a pending permission/,
+    /Do not repeat it on later turns/,
+    /quoted command examples, discussion of commands and unrelated text do not/,
+    /native question mechanism[\s\S]*?If the native mechanism is unavailable/,
+    /not a guaranteed enforcement boundary/,
+    /not guaranteed across external clients/,
+    /Save for Later is independent of ALI learning modes and learning-event capture/,
+  ];
+  for (const rule of initializationModeRules) assert.match(init.result.instructions, rule);
+  for (const text of [
+    'לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?',
+    'מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?',
+    'כן, המשך עם ידע כללי',
+    'לא, הישאר במסגרת חומרי הלמידה',
+    'send_user_message_question_reply',
+    'Lumilo מצב רגיל',
+    'Lumilo הפעל מצב חומרי לימוד',
+    'Lumilo הפעל למידה מותאמת אישית',
+    'Lumilo הפעל למידה מותאמת מחומרי לימוד',
+    'Lumilo מה המצב הנוכחי?',
+  ]) {
+    assert.ok(init.result.instructions.includes(text), 'Missing initial mode or permission guidance: ' + text);
+  }
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const listed = (await request('tools/list')).result.tools;
   const simple = event('What is useEffect?');
   simple.interaction.answer = 'useEffect lets a component synchronize with an external system.';
-  assert.equal(listed.length, 6);
+  assert.equal(listed.length, 7);
   const interactionTool = listed.find((tool) => tool.name === 'recordLearningInteraction');
+  const modeInstructionsTool = listed.find((tool) => tool.name === 'getLearningModeInstructions');
   const materialTool = listed.find((tool) => tool.name === 'getApprovedLearningMaterial');
   const guidanceTool = listed.find((tool) => tool.name === 'getLearningGuidance');
   const saveTool = listed.find((tool) => tool.name === 'saveForLater');
   const listTool = listed.find((tool) => tool.name === 'listSavedForLater');
   const completeTool = listed.find((tool) => tool.name === 'completeSavedItem');
   assert.ok(interactionTool);
+  assert.ok(modeInstructionsTool);
   assert.equal(listed.some((tool) => tool.name === 'whenActive'), false);
   assert.ok(materialTool);
   assert.ok(guidanceTool);
@@ -100,23 +152,31 @@ try {
   assert.ok(listTool);
   assert.ok(completeTool);
   assert.equal(interactionTool.title, 'Record Learning Interaction');
+  assert.equal(modeInstructionsTool.title, 'Get Learning Mode Instructions');
   assert.equal(materialTool.title, 'Get Approved Learning Material');
   assert.equal(guidanceTool.title, 'Get Personalized Teaching Guidance');
   assert.equal(saveTool.title, 'Save Learning Task for Later');
   assert.equal(listTool.title, 'List Saved Learning Tasks');
   assert.equal(completeTool.title, 'Complete Saved Learning Task');
   assert.equal(interactionTool.description, 'Record a learning-related interaction using the existing seven-field event contract. The interaction may contain evidence of understanding, but the interaction alone must never imply mastery or lack of understanding. Record observations and knowledge assessments only when supported by available evidence; otherwise leave them empty.');
+  assert.match(modeInstructionsTool.description, /explicit conversation-scoped learning-mode switch/);
+  assert.match(modeInstructionsTool.description, /stores no mode state/);
   assert.equal(materialTool.description, 'Return the complete fixed approved learning material used in MATERIALS_ONLY and PERSONALIZED_MATERIALS. This read-only tool accepts no path or query, does not supplement the material, and remains independent from learning-interaction recording.');
   assert.equal(guidanceTool.description, 'Return simulated pedagogical guidance for an explicitly selected personalized mode. Use it only to adapt how the agent teaches; it is not verified learner data, a factual source, or persisted mastery, and cannot bypass approved-material or permission rules.');
   assert.equal(saveTool.description, 'Persist one learning task only when the learner explicitly asks to save it for later. Return the saved task with its generated UUID, creation time and open status.');
   assert.equal(listTool.description, 'List locally saved learning tasks, returning open tasks by default. Use the status filter to request completed tasks or all tasks.');
   assert.equal(completeTool.description, 'Mark one saved learning task as completed using its exact UUID. When the learner identifies a task by title or description, list saved tasks first and resolve ambiguity before completing it.');
   assert.equal(materialTool.annotations.readOnlyHint, true);
+  assert.equal(modeInstructionsTool.annotations.readOnlyHint, true);
+  assert.equal(modeInstructionsTool.annotations.idempotentHint, true);
   assert.equal(guidanceTool.annotations.readOnlyHint, true);
   assert.equal(saveTool.annotations.readOnlyHint, false);
   assert.equal(listTool.annotations.readOnlyHint, true);
   assert.equal(completeTool.annotations.idempotentHint, true);
   assert.deepEqual(Object.keys(materialTool.inputSchema.properties), []);
+  assert.deepEqual(modeInstructionsTool.inputSchema.properties.mode.enum, [
+    'DEFAULT', 'MATERIALS_ONLY', 'PERSONALIZED', 'PERSONALIZED_MATERIALS',
+  ]);
   assert.deepEqual(Object.keys(guidanceTool.inputSchema.properties), ['topic']);
   assert.deepEqual(Object.keys(saveTool.inputSchema.properties).sort(), ['notes', 'title']);
   assert.deepEqual(Object.keys(listTool.inputSchema.properties), ['status']);
@@ -130,6 +190,50 @@ try {
   for (const field of [properties.topics.properties.domain, properties.topics.properties.parent_topic, properties.topics.properties.concepts.items, properties.knowledge_assessment.items.properties.concept, properties.recommendations.properties.topics.items.properties.concept, properties.recommendations.properties.practice_questions.items.properties.concept]) {
     assert.equal(field.enum, undefined, 'Topic/concept names must remain free-form');
   }
+  const modeRefreshes = {};
+  for (const mode of ['DEFAULT', 'MATERIALS_ONLY', 'PERSONALIZED', 'PERSONALIZED_MATERIALS']) {
+    const reply = await request('tools/call', {
+      name: 'getLearningModeInstructions',
+      arguments: { mode },
+    });
+    assert.ok(reply.result && !reply.result.isError, JSON.stringify(reply));
+    assert.equal(reply.result.content.length, 1);
+    assert.equal(reply.result.content[0].type, 'text');
+    assert.match(reply.result.content[0].text, new RegExp(`^SELECTED LEARNING MODE: ${mode}`));
+    assert.match(reply.result.content[0].text, /SHARED CAPTURE, PRIVACY AND EVIDENCE RULES/);
+    assert.match(reply.result.content[0].text, /CLIENT RELIABILITY LIMITS/);
+    for (const unrelatedCatalogHeading of ['\nDEFAULT:\n', '\nMATERIALS_ONLY:\n', '\nPERSONALIZED:\n', '\nPERSONALIZED_MATERIALS:\n']) {
+      assert.equal(
+        reply.result.content[0].text.includes(unrelatedCatalogHeading),
+        false,
+        `${mode} refresh must not contain the all-mode policy catalog.`,
+      );
+    }
+    modeRefreshes[mode] = reply.result.content[0].text;
+  }
+  assert.match(modeRefreshes.DEFAULT, /Do not call getLearningGuidance/);
+  assert.match(modeRefreshes.DEFAULT, /Do not automatically call getApprovedLearningMaterial/);
+  assert.doesNotMatch(modeRefreshes.DEFAULT, /APPROVED-MATERIAL REQUEST FLOW/);
+  assert.doesNotMatch(modeRefreshes.DEFAULT, /PERSONALIZED TEACHING:/);
+  assert.match(modeRefreshes.MATERIALS_ONLY, /Call getApprovedLearningMaterial/);
+  assert.match(modeRefreshes.MATERIALS_ONLY, /Do not call getLearningGuidance/);
+  assert.match(modeRefreshes.MATERIALS_ONLY, /FULL COVERAGE:/);
+  assert.match(modeRefreshes.MATERIALS_ONLY, /Permission applies to this request only/);
+  assert.doesNotMatch(modeRefreshes.MATERIALS_ONLY, /PERSONALIZED TEACHING:/);
+  assert.match(modeRefreshes.PERSONALIZED, /Call getLearningGuidance/);
+  assert.match(modeRefreshes.PERSONALIZED, /General knowledge is allowed/);
+  assert.match(modeRefreshes.PERSONALIZED, /SIMULATED \/ FICTIONAL/);
+  assert.doesNotMatch(modeRefreshes.PERSONALIZED, /APPROVED-MATERIAL REQUEST FLOW/);
+  assert.match(modeRefreshes.PERSONALIZED_MATERIALS, /Call both getApprovedLearningMaterial and getLearningGuidance/);
+  assert.match(modeRefreshes.PERSONALIZED_MATERIALS, /exclusive factual learning source/);
+  assert.match(modeRefreshes.PERSONALIZED_MATERIALS, /PERSONALIZED TEACHING:/);
+  assert.match(modeRefreshes.PERSONALIZED_MATERIALS, /APPROVED-MATERIAL REQUEST FLOW/);
+  const invalidModeRefresh = await request('tools/call', {
+    name: 'getLearningModeInstructions',
+    arguments: { mode: 'UNKNOWN' },
+  });
+  assert.ok(invalidModeRefresh.error || invalidModeRefresh.result?.isError);
+  assert.equal(await readFile(logPath, 'utf8'), legacy, 'Mode-policy retrieval must not write a learning event.');
   const emptySavedItems = await request('tools/call', {
     name: 'listSavedForLater',
     arguments: {},
@@ -290,40 +394,6 @@ try {
     }
   }
   const returned = [];
-  // These assertions verify emitted policy, NOT AI decisions or chat state.
-  const modeRules = [
-    /default_mode: DEFAULT/, // New conversation.
-    /A new conversation starts in DEFAULT and must not inherit another conversation's mode/,
-    /Normal\/default answers => DEFAULT/,
-    /Materials-only learning => MATERIALS_ONLY/,
-    /Personalized learning => PERSONALIZED/,
-    /explicit combination of personalized and materials-only learning => PERSONALIZED_MATERIALS/,
-    /standalone request to disable materials-only mode => DEFAULT/, // Backward compatibility.
-    /A named selection replaces the previous mode entirely/,
-    /Status inquiries report the mode from conversation context without changing it/,
-    /commands addressed to Lumilo and the legacy ALI prefix/,
-    /Ambiguous requests require a short clarification without changing the current mode/,
-    /DEFAULT:\nAnswer normally[\s\S]*?Do not call getLearningGuidance[\s\S]*?Do not automatically call getApprovedLearningMaterial/,
-    /MATERIALS_ONLY:\nCall getApprovedLearningMaterial before answering\. Do not call getLearningGuidance/,
-    /PERSONALIZED:\nCall getLearningGuidance with the topic before answering[\s\S]*?Approved-material retrieval is not required/,
-    /PERSONALIZED_MATERIALS:\nCall both getApprovedLearningMaterial and getLearningGuidance before answering/,
-    /Guidance may adapt only HOW supported material is explained/,
-    /SIMULATED \/ FICTIONAL, not verified real-learner information/,
-    /In MATERIALS_ONLY, never call getLearningGuidance/,
-    /FULL COVERAGE:[\s\S]*?Add no unsupported facts/,
-    /PARTIAL COVERAGE:[\s\S]*?do not fill the gap first/,
-    /NO COVERAGE OR RETRIEVAL ERROR:[\s\S]*?Do not answer from general knowledge/,
-    /direct workspace-file access, web search or an unrelated repository file/,
-    /topic-name match alone is not sufficient coverage/,
-    /YES: Do not repeat[\s\S]*?Permission applies to this request only; retain the current MATERIALS_ONLY or PERSONALIZED_MATERIALS mode/,
-    /NO: Do not repeat[\s\S]*?Retain the current MATERIALS_ONLY or PERSONALIZED_MATERIALS mode/,
-    /Treat these as permission only when context establishes a pending permission/,
-    /Do not repeat it on later turns/, // One-time discovery guidance.
-    /quoted command examples, discussion of commands and unrelated text do not/,
-    /native question mechanism[\s\S]*?If the native mechanism is unavailable/,
-    /not a guaranteed enforcement boundary/,
-    /not guaranteed across external clients/,
-  ];
   // Mode-control and permission messages still use the unmodified seven fields.
   events.push(...[
     'Lumilo מצב רגיל', 'Lumilo הפעל מצב חומרי לימוד',
@@ -343,13 +413,7 @@ try {
   for (const input of events) {
     const reply = await request('tools/call', { name: 'recordLearningInteraction', arguments: input });
     assert.ok(reply.result && !reply.result.isError, JSON.stringify(reply));
-    assert.equal(reply.result.content.length, 2);
-    const guidance = reply.result.content[1];
-    assert.equal(guidance.type, 'text');
-    for (const rule of modeRules) assert.match(guidance.text, rule);
-    for (const text of ['לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?', 'מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?', 'כן, המשך עם ידע כללי', 'לא, הישאר במסגרת חומרי הלמידה', '"1", "כן", "yes"', '"2", "לא", "no"', 'send_user_message_question_reply']) {
-      assert.ok(guidance.text.includes(text), 'Missing permission guidance: ' + text);
-    }
+    assert.equal(reply.result.content.length, 1, 'Ordinary interaction responses must not repeat behavioral instructions.');
     returned.push(JSON.parse(reply.result.content[0].text));
   }
   const invalid = [
@@ -388,7 +452,7 @@ try {
   }
   console.log('PASS: ' + events.length + ' MCP writes and ' + invalid.length + ' rejected inputs; purpose/context fixtures, conversation requires none, both exercise modes accept all six formats, seven-field contract and intended answers preserved. Live AI mode classification and opt-out activation require a live host test.');
   console.log('Example JSONL: ' + JSON.stringify(records[0]));
-  console.log('PASS: all six MCP tools register and invoke independently; Save for Later remains separate from learning events and the existing four-mode material/guidance policy. Actual AI invocation, natural-language matching, conversation-mode transitions and UI require manual Codex tests.');
+  console.log('PASS: all six existing MCP tools plus focused mode-policy retrieval register and invoke independently; Save for Later remains separate from learning events and the existing four-mode material/guidance policy. Actual AI invocation, natural-language matching, conversation-mode transitions and UI require manual Codex tests.');
 } finally {
   const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
   if (exited) { const timer = setTimeout(() => child.kill(), 2000); child.stdin.end(); try { await exited; } finally { clearTimeout(timer); } }
