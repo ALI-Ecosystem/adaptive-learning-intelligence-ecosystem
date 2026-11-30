@@ -38,7 +38,6 @@ export type LearningGuidance = z.infer<typeof learningGuidanceOutputSchema>;
 type ParsedScenario = LearningGuidance & {
   topicAliases: string[];
 };
-
 export class LearningGuidanceUnavailableError extends Error {
   constructor(sourceFilename: string, options?: ErrorOptions) {
     super(`Learning guidance is unavailable: ${sourceFilename}.`, options);
@@ -187,5 +186,3 @@ export const getLearningGuidance = async (
   const { topicAliases: _topicAliases, ...guidance } = matched;
   return guidance;
 };
-
-export const learningGuidanceInstructions = `Call getLearningGuidance for each new educational request only when the learner explicitly selected PERSONALIZED or PERSONALIZED_MATERIALS. Never call it in DEFAULT or MATERIALS_ONLY. Treat its SIMULATED / FICTIONAL result as optional pedagogical guidance, not verified information about the real learner; the external agent remains responsible for the final response. A none recommendation means answer normally without inventing a learner difficulty or unnecessary intervention. In PERSONALIZED_MATERIALS, guidance may adapt only how approved content is taught: factual explanations must still come from getApprovedLearningMaterial and remain subject to coverage and permission rules. Guidance never bypasses learner intent, privacy, source restrictions or YES/NO decisions. Automatic tool invocation is model-driven and is not guaranteed by these instructions.`;
