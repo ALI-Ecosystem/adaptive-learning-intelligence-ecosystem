@@ -57,17 +57,47 @@ try {
   assert.match(init.result.instructions, /Call whenActive also for ALI mode commands, mode-status inquiries/);
   assert.match(init.result.instructions, /new conversation defaults to OPEN/);
   assert.match(init.result.instructions, /use interaction.answer = null when no answer is available or permitted/);
+  assert.match(init.result.instructions, /call getApprovedLearningMaterial before answering a new educational request/);
+  assert.match(init.result.instructions, /OPEN answers normally without material restrictions, mandatory retrieval or permission questions/);
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const listed = (await request('tools/list')).result.tools;
   const simple = event('What is useEffect?');
   simple.interaction.answer = 'useEffect lets a component synchronize with an external system.';
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].name, 'whenActive');
-  assert.deepEqual(Object.keys(listed[0].inputSchema.properties).sort(), Object.keys(simple).sort());
-  const properties = listed[0].inputSchema.properties;
+  assert.equal(listed.length, 2);
+  const whenActiveTool = listed.find((tool) => tool.name === 'whenActive');
+  const materialTool = listed.find((tool) => tool.name === 'getApprovedLearningMaterial');
+  assert.ok(whenActiveTool);
+  assert.ok(materialTool);
+  assert.equal(materialTool.annotations.readOnlyHint, true);
+  assert.deepEqual(Object.keys(materialTool.inputSchema.properties), []);
+  assert.deepEqual(Object.keys(whenActiveTool.inputSchema.properties).sort(), Object.keys(simple).sort());
+  const properties = whenActiveTool.inputSchema.properties;
   for (const field of [properties.topics.properties.domain, properties.topics.properties.parent_topic, properties.topics.properties.concepts.items, properties.knowledge_assessment.items.properties.concept, properties.recommendations.properties.topics.items.properties.concept, properties.recommendations.properties.practice_questions.items.properties.concept]) {
     assert.equal(field.enum, undefined, 'Topic/concept names must remain free-form');
   }
+  const materialReply = await request('tools/call', { name: 'getApprovedLearningMaterial', arguments: {} });
+  assert.ok(materialReply.result && !materialReply.result.isError, JSON.stringify(materialReply));
+  assert.equal(materialReply.result.content.length, 2);
+  const materialMetadata = JSON.parse(materialReply.result.content[0].text);
+  assert.deepEqual(materialMetadata, {
+    sourceFilename: 'approved-learning-material.md',
+    sectionIdentifiers: [
+      'ALI-MATERIAL-A-DOCKER',
+      'ALI-MATERIAL-B-REDIS',
+      'ALI-MATERIAL-C-BEACONNODE',
+    ],
+  });
+  const expectedMaterial = await readFile(
+    fileURLToPath(new URL('../fixtures/approved-learning-material.md', import.meta.url)),
+    'utf8',
+  );
+  assert.equal(materialReply.result.content[1].text, expectedMaterial);
+  assert.equal(await readFile(logPath, 'utf8'), legacy, 'Material retrieval must not write a learning event.');
+  const materialWithPath = await request('tools/call', {
+    name: 'getApprovedLearningMaterial',
+    arguments: { path: '../other-file.md' },
+  });
+  assert.ok(materialWithPath.error || materialWithPath.result?.isError, 'Material tool must reject path input.');
   const positive = event('useState stores state for a component.');
   positive.topics.concepts = ['useState'];
   positive.observations = ['The learner describes component state.'];
@@ -128,14 +158,19 @@ try {
     /disable it or clearly request normal answers from now on => OPEN/, // Deactivation.
     /Status inquiries report the mode from conversation context without changing it/,
     /Ambiguous requests require a short clarification without changing the current mode/,
-    /status: OUT_OF_SCOPE\napproved_material_available: false\nsimulation: true/,
+    /Call getApprovedLearningMaterial before answering/,
+    /FULL COVERAGE:[\s\S]*?Add no unsupported facts/,
+    /PARTIAL COVERAGE:[\s\S]*?do not fill the gap first/,
+    /NO COVERAGE OR RETRIEVAL ERROR:[\s\S]*?Do not answer from general knowledge/,
+    /direct workspace-file access, web search or an unrelated repository file/,
+    /topic-name match alone is not sufficient coverage/,
     /YES: Do not repeat[\s\S]*?Permission applies to this request only; retain MATERIALS_ONLY/,
     /NO: Do not repeat[\s\S]*?Retain MATERIALS_ONLY/,
     /Treat these as permission only when context establishes a pending permission/,
     /Do not repeat it on later turns/, // One-time discovery guidance.
     /quoted command examples, discussion of commands and unrelated text do not/,
     /native question mechanism[\s\S]*?If the native mechanism is unavailable/,
-    /No actual materials were searched, retrieved or verified/,
+    /not a guaranteed enforcement boundary/,
     /not guaranteed across external clients/,
   ];
   // Mode-control and permission messages still use the unmodified seven fields.
@@ -155,7 +190,7 @@ try {
     const guidance = reply.result.content[1];
     assert.equal(guidance.type, 'text');
     for (const rule of modeRules) assert.match(guidance.text, rule);
-    for (const text of ['לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?', 'כן, המשך עם ידע כללי', 'לא, הישאר במסגרת חומרי הלמידה', '"1", "כן", "yes"', '"2", "לא", "no"', 'send_user_message_question_reply']) {
+    for (const text of ['לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?', 'מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?', 'כן, המשך עם ידע כללי', 'לא, הישאר במסגרת חומרי הלמידה', '"1", "כן", "yes"', '"2", "לא", "no"', 'send_user_message_question_reply']) {
       assert.ok(guidance.text.includes(text), 'Missing permission guidance: ' + text);
     }
     returned.push(JSON.parse(reply.result.content[0].text));
@@ -188,7 +223,7 @@ try {
   }
   console.log('PASS: ' + events.length + ' MCP writes and ' + invalid.length + ' rejected inputs; purpose/context fixtures, conversation requires none, both exercise modes accept all six formats, seven-field contract and intended answers preserved. Live AI mode classification and opt-out activation require a live host test.');
   console.log('Example JSONL: ' + JSON.stringify(records[0]));
-  console.log('PASS: conditional mode guidance, permission options/replies, context-only state and discovery rules advertised after logging; actual conversation-mode transitions and UI require manual Codex tests.');
+  console.log('PASS: both MCP tools register and invoke independently; complete approved material and identifiers are returned, while conditional grounding and permission guidance are advertised. Actual coverage judgments, conversation-mode transitions and UI require manual Codex tests.');
 } finally {
   const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
   if (exited) { const timer = setTimeout(() => child.kill(), 2000); child.stdin.end(); try { await exited; } finally { clearTimeout(timer); } }
