@@ -1,8 +1,8 @@
 {
-  "name": "@ali/mcp-server",
+  "name": "@lumilo/mcp-server",
   "version": "0.1.0",
   "private": true,
-  "description": "ALI MCP server; initially hosts a temporary activation experiment.",
+  "description": "Lumilo MCP server backed by the internal ALI learning architecture.",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
