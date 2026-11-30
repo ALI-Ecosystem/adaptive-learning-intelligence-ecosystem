@@ -45,7 +45,7 @@ const event = (question) => ({
 });
 try {
   const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ali-smoke', version: '1.0.0' } });
-  assert.ok(init.result);
+  assert.ok(init.result, JSON.stringify(init) + '\n' + stderr);
   assert.match(init.result.instructions, /respect privacy opt-outs/);
   assert.match(init.result.instructions, /whenever it may involve learning/);
   for (const guidance of [/complete exact original user message/, /Do not paraphrase, summarize, translate/, /self-reports, not objectively verified knowledge/, /stronger evidence than self-reports/, /recommend 1-2 focused diagnostic practice questions/, /not automatically presented to the learner/]) {
@@ -54,22 +54,30 @@ try {
   for (const field of ['topics.domain', 'topics.parent_topic', 'topics.concepts', 'knowledge_assessment[].concept', 'recommendations.topics[].concept', 'recommendations.practice_questions[].concept']) {
     assert.ok(init.result.instructions.includes(field), 'Naming guidance must cover ' + field);
   }
-  assert.match(init.result.instructions, /Call whenActive also for ALI mode commands, mode-status inquiries/);
-  assert.match(init.result.instructions, /new conversation defaults to OPEN/);
+  assert.match(init.result.instructions, /Call whenActive for relevant learning interactions, ALI mode commands, mode-status inquiries/);
+  assert.match(init.result.instructions, /new conversation defaults to DEFAULT/);
   assert.match(init.result.instructions, /use interaction.answer = null when no answer is available or permitted/);
-  assert.match(init.result.instructions, /call getApprovedLearningMaterial before answering a new educational request/);
-  assert.match(init.result.instructions, /OPEN answers normally without material restrictions, mandatory retrieval or permission questions/);
+  assert.match(init.result.instructions, /MATERIALS_ONLY requires getApprovedLearningMaterial for each new educational request and never calls getLearningGuidance/);
+  assert.match(init.result.instructions, /PERSONALIZED requires getLearningGuidance for each new educational request and does not require approved material/);
+  assert.match(init.result.instructions, /PERSONALIZED_MATERIALS requires both retrieval tools/);
+  assert.match(init.result.instructions, /Never call it in DEFAULT or MATERIALS_ONLY/);
+  assert.match(init.result.instructions, /Guidance never bypasses learner intent, privacy, source restrictions or YES\/NO decisions/);
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const listed = (await request('tools/list')).result.tools;
   const simple = event('What is useEffect?');
   simple.interaction.answer = 'useEffect lets a component synchronize with an external system.';
-  assert.equal(listed.length, 2);
+  assert.equal(listed.length, 3);
   const whenActiveTool = listed.find((tool) => tool.name === 'whenActive');
   const materialTool = listed.find((tool) => tool.name === 'getApprovedLearningMaterial');
+  const guidanceTool = listed.find((tool) => tool.name === 'getLearningGuidance');
   assert.ok(whenActiveTool);
   assert.ok(materialTool);
+  assert.ok(guidanceTool);
   assert.equal(materialTool.annotations.readOnlyHint, true);
+  assert.equal(guidanceTool.annotations.readOnlyHint, true);
   assert.deepEqual(Object.keys(materialTool.inputSchema.properties), []);
+  assert.deepEqual(Object.keys(guidanceTool.inputSchema.properties), ['topic']);
+  assert.ok(guidanceTool.outputSchema);
   assert.deepEqual(Object.keys(whenActiveTool.inputSchema.properties).sort(), Object.keys(simple).sort());
   const properties = whenActiveTool.inputSchema.properties;
   for (const field of [properties.topics.properties.domain, properties.topics.properties.parent_topic, properties.topics.properties.concepts.items, properties.knowledge_assessment.items.properties.concept, properties.recommendations.properties.topics.items.properties.concept, properties.recommendations.properties.practice_questions.items.properties.concept]) {
@@ -93,6 +101,22 @@ try {
   );
   assert.equal(materialReply.result.content[1].text, expectedMaterial);
   assert.equal(await readFile(logPath, 'utf8'), legacy, 'Material retrieval must not write a learning event.');
+  const guidanceReply = await request('tools/call', {
+    name: 'getLearningGuidance',
+    arguments: { topic: 'Redis caching' },
+  });
+  assert.ok(guidanceReply.result && !guidanceReply.result.isError, JSON.stringify(guidanceReply));
+  assert.equal(guidanceReply.result.content.length, 1);
+  assert.deepEqual(JSON.parse(guidanceReply.result.content[0].text), guidanceReply.result.structuredContent);
+  assert.equal(guidanceReply.result.structuredContent.scenarioId, 'ALI-GUIDANCE-REDIS-EXAMPLE');
+  assert.equal(guidanceReply.result.structuredContent.recommendedTeachingAction, 'explain_with_example');
+  assert.equal(guidanceReply.result.structuredContent.learnerProfile, 'SIMULATED / FICTIONAL');
+  assert.equal(await readFile(logPath, 'utf8'), legacy, 'Guidance retrieval must not write a learning event.');
+  const guidanceWithPath = await request('tools/call', {
+    name: 'getLearningGuidance',
+    arguments: { topic: 'Redis', path: '../other-file.md' },
+  });
+  assert.ok(guidanceWithPath.error || guidanceWithPath.result?.isError, 'Guidance tool must reject path input.');
   const materialWithPath = await request('tools/call', {
     name: 'getApprovedLearningMaterial',
     arguments: { path: '../other-file.md' },
@@ -152,20 +176,30 @@ try {
   const returned = [];
   // These assertions verify emitted policy, NOT AI decisions or chat state.
   const modeRules = [
-    /default_mode: OPEN/, // New conversation.
-    /OPEN:\nAnswer normally[\s\S]*?Do not apply material restrictions/, // No OPEN gate.
-    /Enable materials-only learning => MATERIALS_ONLY/, // Explicit activation.
-    /disable it or clearly request normal answers from now on => OPEN/, // Deactivation.
+    /default_mode: DEFAULT/, // New conversation.
+    /A new conversation starts in DEFAULT and must not inherit another conversation's mode/,
+    /Normal\/default answers => DEFAULT/,
+    /Materials-only learning => MATERIALS_ONLY/,
+    /Personalized learning => PERSONALIZED/,
+    /explicit combination of personalized and materials-only learning => PERSONALIZED_MATERIALS/,
+    /standalone request to disable materials-only mode => DEFAULT/, // Backward compatibility.
+    /A named selection replaces the previous mode entirely/,
     /Status inquiries report the mode from conversation context without changing it/,
     /Ambiguous requests require a short clarification without changing the current mode/,
-    /Call getApprovedLearningMaterial before answering/,
+    /DEFAULT:\nAnswer normally[\s\S]*?Do not call getLearningGuidance[\s\S]*?Do not automatically call getApprovedLearningMaterial/,
+    /MATERIALS_ONLY:\nCall getApprovedLearningMaterial before answering\. Do not call getLearningGuidance/,
+    /PERSONALIZED:\nCall getLearningGuidance with the topic before answering[\s\S]*?Approved-material retrieval is not required/,
+    /PERSONALIZED_MATERIALS:\nCall both getApprovedLearningMaterial and getLearningGuidance before answering/,
+    /Guidance may adapt only HOW supported material is explained/,
+    /SIMULATED \/ FICTIONAL, not verified real-learner information/,
+    /In MATERIALS_ONLY, never call getLearningGuidance/,
     /FULL COVERAGE:[\s\S]*?Add no unsupported facts/,
     /PARTIAL COVERAGE:[\s\S]*?do not fill the gap first/,
     /NO COVERAGE OR RETRIEVAL ERROR:[\s\S]*?Do not answer from general knowledge/,
     /direct workspace-file access, web search or an unrelated repository file/,
     /topic-name match alone is not sufficient coverage/,
-    /YES: Do not repeat[\s\S]*?Permission applies to this request only; retain MATERIALS_ONLY/,
-    /NO: Do not repeat[\s\S]*?Retain MATERIALS_ONLY/,
+    /YES: Do not repeat[\s\S]*?Permission applies to this request only; retain the current MATERIALS_ONLY or PERSONALIZED_MATERIALS mode/,
+    /NO: Do not repeat[\s\S]*?Retain the current MATERIALS_ONLY or PERSONALIZED_MATERIALS mode/,
     /Treat these as permission only when context establishes a pending permission/,
     /Do not repeat it on later turns/, // One-time discovery guidance.
     /quoted command examples, discussion of commands and unrelated text do not/,
@@ -175,7 +209,9 @@ try {
   ];
   // Mode-control and permission messages still use the unmodified seven fields.
   events.push(...[
-    'ALI הפעל מצב חומרי לימוד', 'ALI כבה מצב חומרי לימוד',
+    'ALI מצב רגיל', 'ALI הפעל מצב חומרי לימוד',
+    'ALI הפעל למידה מותאמת אישית', 'ALI הפעל למידה מותאמת מחומרי לימוד',
+    'ALI כבה מצב חומרי לימוד',
     'ALI מה המצב הנוכחי?', 'Maybe change the learning mode?',
     '1', '2', 'כן', 'לא',
     '<send_user_message_question_reply>\n' + JSON.stringify([{
@@ -223,7 +259,7 @@ try {
   }
   console.log('PASS: ' + events.length + ' MCP writes and ' + invalid.length + ' rejected inputs; purpose/context fixtures, conversation requires none, both exercise modes accept all six formats, seven-field contract and intended answers preserved. Live AI mode classification and opt-out activation require a live host test.');
   console.log('Example JSONL: ' + JSON.stringify(records[0]));
-  console.log('PASS: both MCP tools register and invoke independently; complete approved material and identifiers are returned, while conditional grounding and permission guidance are advertised. Actual coverage judgments, conversation-mode transitions and UI require manual Codex tests.');
+  console.log('PASS: all three MCP tools register and invoke independently; emitted policy covers DEFAULT, MATERIALS_ONLY, PERSONALIZED and PERSONALIZED_MATERIALS while approved material and simulated guidance remain separate from learning-event persistence. Actual AI invocation, recommendation following, coverage judgments, conversation-mode transitions and UI require manual Codex tests.');
 } finally {
   const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
   if (exited) { const timer = setTimeout(() => child.kill(), 2000); child.stdin.end(); try { await exited; } finally { clearTimeout(timer); } }
