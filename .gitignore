@@ -149,3 +149,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 /services/diagnosis/build/
+
+# Local ALI MCP learner data
+/services/mcp-server/data/saved-for-later.json
