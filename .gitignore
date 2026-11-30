@@ -150,5 +150,5 @@ __pycache__/
 .venv/
 /services/diagnosis/build/
 
-# Local ALI MCP learner data
+# Local Lumilo MCP learner data (internal ALI contracts)
 /services/mcp-server/data/saved-for-later.json

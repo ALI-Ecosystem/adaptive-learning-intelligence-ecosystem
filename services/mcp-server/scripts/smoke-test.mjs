@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-const directory = await mkdtemp(join(tmpdir(), 'ali-mcp-'));
+const directory = await mkdtemp(join(tmpdir(), 'lumilo-mcp-'));
 const logPath = join(directory, 'events.jsonl');
 const savedForLaterPath = join(directory, 'saved-for-later.json');
 const legacy = '{"tool":"whenActive","provenance":"ai_reported_unverified","reason":"Historical synthetic record"}\n';
@@ -50,8 +50,21 @@ const event = (question) => ({
   observations: [], knowledge_assessment: [], recommendations: {},
 });
 try {
-  const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ali-smoke', version: '1.0.0' } });
+  const init = await request('initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'lumilo-smoke', version: '1.0.0' } });
   assert.ok(init.result, JSON.stringify(init) + '\n' + stderr);
+  assert.equal(init.result.serverInfo.name, 'lumilo-mcp');
+  assert.equal(init.result.serverInfo.title, 'Lumilo');
+  assert.equal(init.result.serverInfo.description, 'Lumilo learning tools backed by the internal ALI architecture.');
+  const iconBytes = await readFile(
+    fileURLToPath(new URL('../../../assets/lumilo-mcp-icon.png', import.meta.url)),
+  );
+  assert.deepEqual(init.result.serverInfo.icons, [
+    {
+      src: `data:image/png;base64,${iconBytes.toString('base64')}`,
+      mimeType: 'image/png',
+      sizes: ['512x512'],
+    },
+  ]);
   assert.match(init.result.instructions, /respect privacy opt-outs/);
   assert.match(init.result.instructions, /whenever it may involve learning/);
   for (const guidance of [/complete exact original user message/, /Do not paraphrase, summarize, translate/, /self-reports, not objectively verified knowledge/, /stronger evidence than self-reports/, /recommend 1-2 focused diagnostic practice questions/, /not automatically presented to the learner/]) {
@@ -60,7 +73,7 @@ try {
   for (const field of ['topics.domain', 'topics.parent_topic', 'topics.concepts', 'knowledge_assessment[].concept', 'recommendations.topics[].concept', 'recommendations.practice_questions[].concept']) {
     assert.ok(init.result.instructions.includes(field), 'Naming guidance must cover ' + field);
   }
-  assert.match(init.result.instructions, /Call whenActive for relevant learning interactions, ALI mode commands, mode-status inquiries/);
+  assert.match(init.result.instructions, /Call recordLearningInteraction for relevant learning interactions, Lumilo or legacy ALI mode commands, mode-status inquiries/);
   assert.match(init.result.instructions, /new conversation defaults to DEFAULT/);
   assert.match(init.result.instructions, /use interaction.answer = null when no answer is available or permitted/);
   assert.match(init.result.instructions, /MATERIALS_ONLY requires getApprovedLearningMaterial for each new educational request and never calls getLearningGuidance/);
@@ -73,18 +86,31 @@ try {
   const simple = event('What is useEffect?');
   simple.interaction.answer = 'useEffect lets a component synchronize with an external system.';
   assert.equal(listed.length, 6);
-  const whenActiveTool = listed.find((tool) => tool.name === 'whenActive');
+  const interactionTool = listed.find((tool) => tool.name === 'recordLearningInteraction');
   const materialTool = listed.find((tool) => tool.name === 'getApprovedLearningMaterial');
   const guidanceTool = listed.find((tool) => tool.name === 'getLearningGuidance');
   const saveTool = listed.find((tool) => tool.name === 'saveForLater');
   const listTool = listed.find((tool) => tool.name === 'listSavedForLater');
   const completeTool = listed.find((tool) => tool.name === 'completeSavedItem');
-  assert.ok(whenActiveTool);
+  assert.ok(interactionTool);
+  assert.equal(listed.some((tool) => tool.name === 'whenActive'), false);
   assert.ok(materialTool);
   assert.ok(guidanceTool);
   assert.ok(saveTool);
   assert.ok(listTool);
   assert.ok(completeTool);
+  assert.equal(interactionTool.title, 'Record Learning Interaction');
+  assert.equal(materialTool.title, 'Get Approved Learning Material');
+  assert.equal(guidanceTool.title, 'Get Personalized Teaching Guidance');
+  assert.equal(saveTool.title, 'Save Learning Task for Later');
+  assert.equal(listTool.title, 'List Saved Learning Tasks');
+  assert.equal(completeTool.title, 'Complete Saved Learning Task');
+  assert.equal(interactionTool.description, 'Record a learning-related interaction using the existing seven-field event contract. The interaction may contain evidence of understanding, but the interaction alone must never imply mastery or lack of understanding. Record observations and knowledge assessments only when supported by available evidence; otherwise leave them empty.');
+  assert.equal(materialTool.description, 'Return the complete fixed approved learning material used in MATERIALS_ONLY and PERSONALIZED_MATERIALS. This read-only tool accepts no path or query, does not supplement the material, and remains independent from learning-interaction recording.');
+  assert.equal(guidanceTool.description, 'Return simulated pedagogical guidance for an explicitly selected personalized mode. Use it only to adapt how the agent teaches; it is not verified learner data, a factual source, or persisted mastery, and cannot bypass approved-material or permission rules.');
+  assert.equal(saveTool.description, 'Persist one learning task only when the learner explicitly asks to save it for later. Return the saved task with its generated UUID, creation time and open status.');
+  assert.equal(listTool.description, 'List locally saved learning tasks, returning open tasks by default. Use the status filter to request completed tasks or all tasks.');
+  assert.equal(completeTool.description, 'Mark one saved learning task as completed using its exact UUID. When the learner identifies a task by title or description, list saved tasks first and resolve ambiguity before completing it.');
   assert.equal(materialTool.annotations.readOnlyHint, true);
   assert.equal(guidanceTool.annotations.readOnlyHint, true);
   assert.equal(saveTool.annotations.readOnlyHint, false);
@@ -99,8 +125,8 @@ try {
   assert.ok(saveTool.outputSchema);
   assert.ok(listTool.outputSchema);
   assert.ok(completeTool.outputSchema);
-  assert.deepEqual(Object.keys(whenActiveTool.inputSchema.properties).sort(), Object.keys(simple).sort());
-  const properties = whenActiveTool.inputSchema.properties;
+  assert.deepEqual(Object.keys(interactionTool.inputSchema.properties).sort(), Object.keys(simple).sort());
+  const properties = interactionTool.inputSchema.properties;
   for (const field of [properties.topics.properties.domain, properties.topics.properties.parent_topic, properties.topics.properties.concepts.items, properties.knowledge_assessment.items.properties.concept, properties.recommendations.properties.topics.items.properties.concept, properties.recommendations.properties.practice_questions.items.properties.concept]) {
     assert.equal(field.enum, undefined, 'Topic/concept names must remain free-form');
   }
@@ -275,6 +301,7 @@ try {
     /standalone request to disable materials-only mode => DEFAULT/, // Backward compatibility.
     /A named selection replaces the previous mode entirely/,
     /Status inquiries report the mode from conversation context without changing it/,
+    /commands addressed to Lumilo and the legacy ALI prefix/,
     /Ambiguous requests require a short clarification without changing the current mode/,
     /DEFAULT:\nAnswer normally[\s\S]*?Do not call getLearningGuidance[\s\S]*?Do not automatically call getApprovedLearningMaterial/,
     /MATERIALS_ONLY:\nCall getApprovedLearningMaterial before answering\. Do not call getLearningGuidance/,
@@ -299,6 +326,10 @@ try {
   ];
   // Mode-control and permission messages still use the unmodified seven fields.
   events.push(...[
+    'Lumilo מצב רגיל', 'Lumilo הפעל מצב חומרי לימוד',
+    'Lumilo הפעל למידה מותאמת אישית', 'Lumilo הפעל למידה מותאמת מחומרי לימוד',
+    'Lumilo כבה מצב חומרי לימוד',
+    'Lumilo מה המצב הנוכחי?',
     'ALI מצב רגיל', 'ALI הפעל מצב חומרי לימוד',
     'ALI הפעל למידה מותאמת אישית', 'ALI הפעל למידה מותאמת מחומרי לימוד',
     'ALI כבה מצב חומרי לימוד',
@@ -310,7 +341,7 @@ try {
     }]) + '\n</send_user_message_question_reply>',
   ].map(event));
   for (const input of events) {
-    const reply = await request('tools/call', { name: 'whenActive', arguments: input });
+    const reply = await request('tools/call', { name: 'recordLearningInteraction', arguments: input });
     assert.ok(reply.result && !reply.result.isError, JSON.stringify(reply));
     assert.equal(reply.result.content.length, 2);
     const guidance = reply.result.content[1];
@@ -328,7 +359,7 @@ try {
     ...[...conversations, ['Which option would you recommend?', 'multiple_choice']].map(([question, question_format]) => ({ ...event(question), interaction_type: { mode: 'conversation', question_format } })),
   ];
   for (const input of invalid) {
-    const reply = await request('tools/call', { name: 'whenActive', arguments: input });
+    const reply = await request('tools/call', { name: 'recordLearningInteraction', arguments: input });
     assert.ok(reply.error || reply.result?.isError);
   }
   const bytes = await readFile(logPath, 'utf8');
@@ -346,7 +377,7 @@ try {
   // Short replies such as "1" can occur inside UUIDs; validate entire log lines.
   for (const line of stderr.trim().split(/\r?\n/).filter(Boolean)) {
     assert.ok(
-      /^\[whenActive\] Saved activation [0-9a-f-]{36}$/.test(line)
+      /^\[recordLearningInteraction\] Saved activation [0-9a-f-]{36}$/.test(line)
         || [
           '[completeSavedItem] Could not update saved item.',
           '[listSavedForLater] Could not read saved items.',
