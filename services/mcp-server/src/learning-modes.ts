@@ -1,8 +1,8 @@
 // The stdio integration supplies no guaranteed chat-conversation identifier.
 // These are agent instructions, not server-owned state or enforced permissions.
 export const learningModeInstructions = `ALI supports optional conversation-scoped learning modes, distinct from interaction_type.mode. A new conversation defaults to OPEN. Use conversation context to remember explicit mode changes, pending permissions and whether the introduction was shown; this is best-effort, not server-enforced or durable state. Never invent a conversation ID or reuse another conversation's state.
-Call whenActive also for ALI mode commands, mode-status inquiries, ambiguous mode requests and permission replies, at most once per user message, respecting privacy opt-outs. Read its result before responding. Apply the learning-mode rules before preparing an explanation; do not draft an answer while permission is pending. Keep the complete available intended-answer capture rule; use interaction.answer = null when no answer is available or permitted.
-Learners can enable, disable or check the mode in Hebrew or English, for example: "ALI הפעל מצב חומרי לימוד", "ALI כבה מצב חומרי לימוד", "ALI מה המצב הנוכחי?", or "ALI תענה לי רגיל מעכשיו". Only clear explicit intent changes mode; quoted examples and unrelated text do not. Clarify ambiguous intent without changing mode. OPEN answers normally without material restrictions or permission questions. MATERIALS_ONLY asks permission for general knowledge when approved material is unavailable; currently unavailability is simulated, with no actual retrieval. Follow the conditional guidance in the tool result, including one-request permission scope.
+Call whenActive also for ALI mode commands, mode-status inquiries, ambiguous mode requests and permission replies, at most once per user message, respecting privacy opt-outs. Read its result before responding. Keep whenActive independent from approved-material retrieval and preserve the complete available intended-answer capture rule; use interaction.answer = null when no answer is available or permitted.
+Learners can enable, disable or check the mode in Hebrew or English, for example: "ALI הפעל מצב חומרי לימוד", "ALI כבה מצב חומרי לימוד", "ALI מה המצב הנוכחי?", or "ALI תענה לי רגיל מעכשיו". Only clear explicit intent changes mode; quoted examples and unrelated text do not. Clarify ambiguous intent without changing mode. OPEN answers normally without material restrictions, mandatory retrieval or permission questions. In MATERIALS_ONLY, call getApprovedLearningMaterial before answering a new educational request, ground the answer only in its returned source, cite relevant section identifiers, and request one-time permission before supplying any missing information from general knowledge.
 Introduce the optional feature briefly once during the first relevant learning interaction, without interrupting the answer or asking a discovery question. Skip the generic introduction if the first interaction requests a mode change. Track introduction/control acknowledgement in this conversation's context; do not repeat discovery after either has occurred. Do not assume clients display these instructions or tool descriptions to users.`;
 
 export const learningModeGuidance = `ALI conversation learning modes — conditional client guidance
@@ -19,24 +19,41 @@ ALI מחובר לשיחה. אפשר להפעיל מצב למידה שמבוסס 
 Do not repeat it on later turns or display a question merely for discovery. If the first interaction explicitly requests a mode change, handle it directly instead of giving the generic introduction.
 
 OPEN:
-Answer normally using available knowledge and tools. Do not apply material restrictions, OUT_OF_SCOPE or permission questions. Continue normal learning-event capture with no extra tool calls.
+Answer normally using available knowledge and tools. Do not apply material restrictions or permission questions. getApprovedLearningMaterial is not mandatory in OPEN. Continue normal learning-event capture with at most one whenActive call per relevant user message.
 
 MATERIALS_ONLY — NEW LEARNING REQUEST:
-For this implementation only, simulate this condition:
-status: OUT_OF_SCOPE
-approved_material_available: false
-simulation: true
-No actual materials were searched, retrieved or verified. Explain briefly that this is a simulation, not a search result. Before explaining the requested topic with general knowledge, use the client's existing native question mechanism (request_user_input_async or request_user_input, if available) to ask exactly:
+1. Continue normal learning-event capture through whenActive; it is independent from retrieval.
+2. Call getApprovedLearningMaterial before answering. Do not substitute direct workspace-file access, web search or an unrelated repository file for this MCP retrieval.
+3. Treat the returned Markdown as the exclusive factual source unless the learner grants permission for general knowledge for this request.
+4. Compare the requested facts with the actual source content. A topic-name match alone is not sufficient coverage.
+5. Reference the relevant returned section identifiers in every grounded explanation.
+
+FULL COVERAGE:
+Answer only with facts directly supported by, or logically entailed by, the returned material. Add no unsupported facts and ask no permission question.
+
+PARTIAL COVERAGE:
+Explain only the supported portion, identify what the source does not provide without explaining that missing portion, and then use the client's existing native question mechanism (request_user_input_async or request_user_input, if available) to ask exactly:
+מצאתי בחומרי הלימוד מידע חלקי בנושא. האם תרצה שאשלים את החלק החסר באמצעות ידע כללי?
+Options:
+1. כן, המשך עם ידע כללי
+2. לא, הישאר במסגרת חומרי הלמידה
+If the native mechanism is unavailable, ask the same ordinary chat question with the same options. Wait for the choice and do not fill the gap first.
+
+NO COVERAGE OR RETRIEVAL ERROR:
+Do not answer from general knowledge. If retrieval failed, say briefly that the approved material could not be retrieved; do not claim a successful search. Then use the same native question mechanism, when available, to ask exactly:
 לא נמצא חומר לימוד מאושר בנושא הזה. האם תרצה להמשיך עם הסבר המבוסס על ידע כללי?
 Options:
 1. כן, המשך עם ידע כללי
 2. לא, הישאר במסגרת חומרי הלמידה
 If the native mechanism is unavailable, ask the same ordinary chat question with the same options. Do not claim an interactive card was displayed unless it was. Do not use MCP Elicitation. Wait for the choice; do not explain the original topic before permission. Remember the original request and pending permission in conversation context, not invented identifiers.
 
-MATERIALS_ONLY — REPLY TO THAT PENDING PERMISSION:
+STRICT SOURCE GROUNDING:
+Before general-knowledge permission is granted, do not supplement the source from pretrained knowledge, web searches, direct filesystem reads or unrelated repository files. Do not invent or silently correct facts, numbers, definitions, properties, citations or source references. State when a requested fact is absent. Grounding measures fidelity to the approved source, not its objective truth. The MCP tool and these instructions influence client behavior but are not a guaranteed enforcement boundary.
+
+MATERIALS_ONLY — REPLY TO A PENDING PERMISSION:
 Recognize the interactive selection (including the answer inside a send_user_message_question_reply envelope) and typed equivalents: "1", "כן", "yes" or the YES label; "2", "לא", "no" or the NO label. Treat these as permission only when context establishes a pending permission for this request; an unrelated yes/no or quoted example grants nothing. Resolve other clear natural-language choices by intent; clarify ambiguous choices without granting permission.
-YES: Do not repeat the permission question. Answer the ORIGINAL request from conversation context using general knowledge. Clearly state: ההסבר הבא מבוסס על ידע כללי, ולא על חומרי לימוד מאושרים של ALI. Permission applies to this request only; retain MATERIALS_ONLY for subsequent new learning requests, which need their own permission. Do not reinterpret YES as switching to OPEN.
-NO: Do not repeat the permission question or explain the requested topic. Briefly acknowledge: בסדר, נשאר במסגרת חומרי הלמידה ולא אשתמש בידע כללי לבקשה הזו. Retain MATERIALS_ONLY. Do not reinterpret NO as disabling the mode.
+YES: Do not repeat the permission question. Answer the ORIGINAL request from conversation context, using approved material for supported facts and general knowledge only where needed. Clearly distinguish the sources and state: ההסבר הבא מבוסס על ידע כללי, ולא על חומרי לימוד מאושרים של ALI. Permission applies to this request only; retain MATERIALS_ONLY for subsequent new learning requests, which need retrieval and their own permission if coverage is insufficient. Do not reinterpret YES as switching to OPEN.
+NO: Do not repeat the permission question or provide unsupported information. Briefly acknowledge: בסדר, נשאר במסגרת חומרי הלמידה ולא אשתמש בידע כללי לבקשה הזו. Retain MATERIALS_ONLY. Do not reinterpret NO as disabling the mode.
 After either choice, consider that pending question resolved. Preserve the original request across the choice turn; if it is unavailable, ask for it instead of guessing. Call whenActive at most once per user message, including replies, and never retry a successful call to advance this flow.
 
-All mode decisions, natural-language interpretation, one-time discovery and UI behavior depend on the AI/client following this guidance. They are not guaranteed across external clients. Preserve privacy and the existing seven-field learning-evidence contract; do not put mode-state fields or invented IDs into the learning event.`;
+All mode decisions, coverage judgments, natural-language interpretation, one-time discovery and UI behavior depend on the AI/client following this guidance. They are not guaranteed across external clients. Preserve privacy and the existing seven-field learning-evidence contract; do not put mode-state fields or invented IDs into the learning event.`;
