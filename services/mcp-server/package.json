@@ -12,7 +12,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "test:smoke": "node scripts/smoke-test.mjs",
-    "test:approved-material": "node scripts/approved-material-test.mjs"
+    "test:approved-material": "node scripts/approved-material-test.mjs",
+    "test:learning-guidance": "node scripts/learning-guidance-test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
