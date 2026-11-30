@@ -1,7 +1,7 @@
 ﻿import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,11 +9,17 @@ import { fileURLToPath } from 'node:url';
 
 const directory = await mkdtemp(join(tmpdir(), 'ali-mcp-'));
 const logPath = join(directory, 'events.jsonl');
+const savedForLaterPath = join(directory, 'saved-for-later.json');
 const legacy = '{"tool":"whenActive","provenance":"ai_reported_unverified","reason":"Historical synthetic record"}\n';
 await writeFile(logPath, legacy);
 const child = spawn(process.execPath, ['dist/index.js'], {
   cwd: fileURLToPath(new URL('../', import.meta.url)),
-  env: { ...process.env, ALI_MCP_LOG_PATH: logPath }, stdio: ['pipe', 'pipe', 'pipe'],
+  env: {
+    ...process.env,
+    ALI_MCP_LOG_PATH: logPath,
+    ALI_MCP_SAVED_FOR_LATER_PATH: savedForLaterPath,
+  },
+  stdio: ['pipe', 'pipe', 'pipe'],
 });
 const pending = new Map();
 let nextId = 0;
@@ -66,23 +72,107 @@ try {
   const listed = (await request('tools/list')).result.tools;
   const simple = event('What is useEffect?');
   simple.interaction.answer = 'useEffect lets a component synchronize with an external system.';
-  assert.equal(listed.length, 3);
+  assert.equal(listed.length, 6);
   const whenActiveTool = listed.find((tool) => tool.name === 'whenActive');
   const materialTool = listed.find((tool) => tool.name === 'getApprovedLearningMaterial');
   const guidanceTool = listed.find((tool) => tool.name === 'getLearningGuidance');
+  const saveTool = listed.find((tool) => tool.name === 'saveForLater');
+  const listTool = listed.find((tool) => tool.name === 'listSavedForLater');
+  const completeTool = listed.find((tool) => tool.name === 'completeSavedItem');
   assert.ok(whenActiveTool);
   assert.ok(materialTool);
   assert.ok(guidanceTool);
+  assert.ok(saveTool);
+  assert.ok(listTool);
+  assert.ok(completeTool);
   assert.equal(materialTool.annotations.readOnlyHint, true);
   assert.equal(guidanceTool.annotations.readOnlyHint, true);
+  assert.equal(saveTool.annotations.readOnlyHint, false);
+  assert.equal(listTool.annotations.readOnlyHint, true);
+  assert.equal(completeTool.annotations.idempotentHint, true);
   assert.deepEqual(Object.keys(materialTool.inputSchema.properties), []);
   assert.deepEqual(Object.keys(guidanceTool.inputSchema.properties), ['topic']);
+  assert.deepEqual(Object.keys(saveTool.inputSchema.properties).sort(), ['notes', 'title']);
+  assert.deepEqual(Object.keys(listTool.inputSchema.properties), ['status']);
+  assert.deepEqual(Object.keys(completeTool.inputSchema.properties), ['id']);
   assert.ok(guidanceTool.outputSchema);
+  assert.ok(saveTool.outputSchema);
+  assert.ok(listTool.outputSchema);
+  assert.ok(completeTool.outputSchema);
   assert.deepEqual(Object.keys(whenActiveTool.inputSchema.properties).sort(), Object.keys(simple).sort());
   const properties = whenActiveTool.inputSchema.properties;
   for (const field of [properties.topics.properties.domain, properties.topics.properties.parent_topic, properties.topics.properties.concepts.items, properties.knowledge_assessment.items.properties.concept, properties.recommendations.properties.topics.items.properties.concept, properties.recommendations.properties.practice_questions.items.properties.concept]) {
     assert.equal(field.enum, undefined, 'Topic/concept names must remain free-form');
   }
+  const emptySavedItems = await request('tools/call', {
+    name: 'listSavedForLater',
+    arguments: {},
+  });
+  assert.deepEqual(emptySavedItems.result.structuredContent, {
+    status: 'open',
+    count: 0,
+    items: [],
+  });
+  const savedReply = await request('tools/call', {
+    name: 'saveForLater',
+    arguments: { title: 'ללמוד Redis Clustering', notes: 'Review failover.' },
+  });
+  assert.ok(savedReply.result && !savedReply.result.isError, JSON.stringify(savedReply));
+  assert.equal(savedReply.result.structuredContent.item.status, 'open');
+  assert.equal(savedReply.result.structuredContent.item.completedAt, null);
+  assert.match(savedReply.result.structuredContent.item.id, /^[0-9a-f-]{36}$/);
+  assert.ok(Number.isFinite(Date.parse(savedReply.result.structuredContent.item.createdAt)));
+  const savedId = savedReply.result.structuredContent.item.id;
+  const listedSavedItems = await request('tools/call', {
+    name: 'listSavedForLater',
+    arguments: {},
+  });
+  assert.equal(listedSavedItems.result.structuredContent.count, 1);
+  assert.equal(listedSavedItems.result.structuredContent.items[0].id, savedId);
+  const unknownCompletion = await request('tools/call', {
+    name: 'completeSavedItem',
+    arguments: { id: '00000000-0000-4000-8000-999999999999' },
+  });
+  assert.equal(unknownCompletion.result.isError, true);
+  assert.match(unknownCompletion.result.content[0].text, /No saved learning item exists/);
+  const invalidSave = await request('tools/call', {
+    name: 'saveForLater',
+    arguments: { title: '   ' },
+  });
+  assert.ok(invalidSave.error || invalidSave.result?.isError);
+  const completedReply = await request('tools/call', {
+    name: 'completeSavedItem',
+    arguments: { id: savedId },
+  });
+  assert.equal(completedReply.result.structuredContent.item.status, 'completed');
+  assert.ok(completedReply.result.structuredContent.item.completedAt);
+  const openAfterCompletion = await request('tools/call', {
+    name: 'listSavedForLater',
+    arguments: {},
+  });
+  assert.equal(openAfterCompletion.result.structuredContent.count, 0);
+  const completedItems = await request('tools/call', {
+    name: 'listSavedForLater',
+    arguments: { status: 'completed' },
+  });
+  assert.equal(completedItems.result.structuredContent.count, 1);
+  assert.equal(completedItems.result.structuredContent.items[0].id, savedId);
+  const corruptedSavedData = '{ invalid saved-for-later JSON';
+  await writeFile(savedForLaterPath, corruptedSavedData, 'utf8');
+  const listCorrupted = await request('tools/call', {
+    name: 'listSavedForLater',
+    arguments: {},
+  });
+  assert.equal(listCorrupted.result.isError, true);
+  assert.match(listCorrupted.result.content[0].text, /corrupted or contains invalid data/);
+  const saveWithCorruptedData = await request('tools/call', {
+    name: 'saveForLater',
+    arguments: { title: 'Must not overwrite corruption' },
+  });
+  assert.equal(saveWithCorruptedData.result.isError, true);
+  assert.match(saveWithCorruptedData.result.content[0].text, /corrupted or contains invalid data/);
+  assert.equal(await readFile(savedForLaterPath, 'utf8'), corruptedSavedData);
+  assert.equal(await readFile(logPath, 'utf8'), legacy, 'Save-for-later tools must not write learning events.');
   const materialReply = await request('tools/call', { name: 'getApprovedLearningMaterial', arguments: {} });
   assert.ok(materialReply.result && !materialReply.result.isError, JSON.stringify(materialReply));
   assert.equal(materialReply.result.content.length, 2);
@@ -255,15 +345,22 @@ try {
   });
   // Short replies such as "1" can occur inside UUIDs; validate entire log lines.
   for (const line of stderr.trim().split(/\r?\n/).filter(Boolean)) {
-    assert.match(line, /^\[whenActive\] Saved activation [0-9a-f-]{36}$/);
+    assert.ok(
+      /^\[whenActive\] Saved activation [0-9a-f-]{36}$/.test(line)
+        || [
+          '[completeSavedItem] Could not update saved item.',
+          '[listSavedForLater] Could not read saved items.',
+          '[saveForLater] Could not persist saved item.',
+        ].includes(line),
+      `Unexpected stderr output: ${line}`,
+    );
   }
   console.log('PASS: ' + events.length + ' MCP writes and ' + invalid.length + ' rejected inputs; purpose/context fixtures, conversation requires none, both exercise modes accept all six formats, seven-field contract and intended answers preserved. Live AI mode classification and opt-out activation require a live host test.');
   console.log('Example JSONL: ' + JSON.stringify(records[0]));
-  console.log('PASS: all three MCP tools register and invoke independently; emitted policy covers DEFAULT, MATERIALS_ONLY, PERSONALIZED and PERSONALIZED_MATERIALS while approved material and simulated guidance remain separate from learning-event persistence. Actual AI invocation, recommendation following, coverage judgments, conversation-mode transitions and UI require manual Codex tests.');
+  console.log('PASS: all six MCP tools register and invoke independently; Save for Later remains separate from learning events and the existing four-mode material/guidance policy. Actual AI invocation, natural-language matching, conversation-mode transitions and UI require manual Codex tests.');
 } finally {
   const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
   if (exited) { const timer = setTimeout(() => child.kill(), 2000); child.stdin.end(); try { await exited; } finally { clearTimeout(timer); } }
   lines.close();
-  await unlink(logPath);
-  await rmdir(directory);
+  await rm(directory, { recursive: true, force: true });
 }
