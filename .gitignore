@@ -148,3 +148,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+/services/diagnosis/build/
+
+# Local Lumilo MCP learner data (internal ALI contracts)
+/services/mcp-server/data/saved-for-later.json
