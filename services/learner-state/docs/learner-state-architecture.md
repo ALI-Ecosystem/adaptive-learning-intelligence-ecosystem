@@ -2,8 +2,8 @@
 
 **Module:** Learner State (blocks 4 & 5 of the system pipeline)
 **Owner:** Kody
-**Version:** 0.5 — concept-id stability contract with the Domain Knowledge module (§11.4); late-evidence policy decided (§6.5); `getReadiness` made exact (§7.3); RLS hardened (§9.3.1); erasure specified column by column (§9.4); single-tenant (§11.3 #4); partial credit fixed (§3.4); exposure layer added (§3.10); Prisma as access layer (App. C)
-**Date:** 2026-10-06
+**Version:** 0.6 (in progress) — no instructor role, override endpoint removed (decision #39); all eight boundary contracts C1–C8 frozen (contract-first review: §5.5a, §6.1, §6.1a, §7, §7.6, §9.6); concept-id stability contract with the Domain Knowledge module (§11.4); late-evidence policy decided (§6.5); `getReadiness` made exact (§7.3); RLS hardened (§9.3.1); erasure specified column by column (§9.4); single-tenant (§11.3 #4); partial credit fixed (§3.4); exposure layer added (§3.10); Prisma as access layer (App. C); context slices — contract C9 (§7.7)
+**Date:** 2026-10-10
 
 > **Changes in v0.2** (all four items raised in review):
 > 1. **Decay logic de-duplicated** — the SQL decay view is removed; `DecayFunction` in the application layer is now the single source of truth (§5.3). Risk R6 eliminated rather than mitigated.
@@ -35,7 +35,39 @@
 > 21. **Exposure layer added** (§3.10, R9) — proposed in team review. The module now records *what the learner was taught or shown* separately from *what the system believes they know*. The two are different facts calling for different interventions: "never taught" → teach; "taught, not acquired" → teach differently. Before v0.5 both read as the same low mastery. Exposure is a second **data layer over the same shared ontology**, not a second graph, and it **never** moves `α`/`β`. New `ExposureEvent` input (§6.1a), new tables `exposure_event` (log) and `learner_concept_exposure` (snapshot), new `exposure` field on `ConceptStateView`; RLS and erasure extended to both tables; request **LS-CR-002** to the Evidence Module.
 > 22. **"Personal Knowledge Graph" defined as a logical overlay** (§5.1). The ontology is stored once; per learner, only numbers keyed by `concept_id` are stored. Learner input never changes ontology *structure* — only the Domain Knowledge module creates nodes or edges.
 > 23. **Prisma adopted as the access layer** (Appendix C.2) to match the team standard, replacing Kysely/Slonik. Prisma's generated API is **not** used on the write path or for RLS-scoped reads: those statements are raw SQL on the `tx` handle of one interactive `$transaction`, so the idempotency claim, advisory lock and `set_config(…, true)` share one connection and one transaction. Migrations are Prisma Migrate files with hand-written SQL. Two runtime clients with different connection strings (`ls_api`, `ls_ingest`); migrations run as `ls_owner`.
-> 24. **`outcome_digest` written in two steps** (§6.2, found while building SCRUM-34). The claim runs before the update (§6.3 step 2), but the digest is computed after it (P3 step 6), so the claim cannot supply it. The claim inserts the sentinel `'PENDING'`; the persist step overwrites it with the real digest **in the same transaction**, so `'PENDING'` is never visible after commit. The DDL is unchanged.
+>
+> **Changes in v0.6** — contract-first review, started 2026-10-09 (in progress; one contract at a time, decision ids C1-D1…):
+> 24. **Evidence contract C1 v1.0** (§6.1; machine-readable in `contracts/evidence-event.schema.json` and `contracts/signed-evidence-event.schema.json`, JSON Schema 2020-12, shared with the Python side). **D1** — the state unit is the concept; topic/subtopic/domain mastery is a read-time roll-up, never stored; evidence that targets only an id above concept level is ledgered as `UNRESOLVED_TARGET` and moves no mastery (concept resolution is upstream's job). **D2** — `conceptId` *is* the concept-level `taxonomy_id` of the team taxonomy, under LS-CR-001 (minted once, never derived from the name). **D3** — new `evidenceKind` (`MCQ`/`OPEN`/`CONVERSATION`/`CODE`) decides the required fields; `hadInstruction` is always required; `confidence`, `secondChoiceOptionId`, `reasonType` are optional and modify the weight. A field required of a source that cannot supply it gets invented values. **D4** — **this module computes the evidence weight `w`** as a pure, versioned function (under `modelVersion`), so a formula change is a replay; the Evidence Module sends only `sourceReliability`, and the `weight` field leaves the contract (closes §11.3 #3; the formula itself is §11.3 #7). **D5** — `eventId` = the Diagnosis Engine's `evidence_id`; this module keeps the full signed event plus what it did with it and serves it to Diagnosis by id; `schemaVersion` is inside the signature. ALE-CR-004's `selectedOptionId`, `attemptNumber`, `elapsedMs`, `activeMs` and the effective `guessRate` are in. Requests to other teams: LS-CR-003 (§11.4).
+>
+> 25. **Contracts C2–C8 frozen, and two amendments to C1** (contract-first review, 2026-10-09; decision log in the project notes; machine-readable schemas in `contracts/`). **C3 — ontology replica** (§5.5a): this module decides by itself whether an id is a concept (every replica node has `level` and `parentId`); an unknown concept id is decided by version — newer than the replica ⇒ `PENDING_ONTOLOGY` + resync, otherwise ⇒ `UNKNOWN_CONCEPT` + dead letter (supersedes the old "unknown id gets a prior"); only *approved* edges, each with a required `strength`; `OntologyChanged` carries `version`/`previousVersion`/`checksum`, a gap triggers a full resync, plus nightly reconciliation; split keeps the mean and halves `n`, merge pools the evidence. **C4 — item bank** (§5.5a): the misconception of a chosen option is derived here from a versioned item-bank replica, never taken from the event; a target with no cognitive level is `UNSPECIFIED` — counted in overall mastery, never in a level, never propagated (closes §11.3 #2). **C5/C6 — reads** (§7): every response carries `asOf`/`modelVersion`/`ontologyVersion`; `asOf` is transaction time and a caller pins one per run; every read is single-learner; `ConceptStateView` gains `evidenceByKind` and `retrievability`. **C7 — outbound events** (§7.6): `LearnerStateChanged` (full undecayed state, per-tuple `stateVersion`) and `LearnerErased`, both through a transactional outbox, at-least-once, consumers dedupe; erasure needs a confirmation from every consumer. **C2 — exposure** (§6.1a): aligned with C1's rules. **C8 — administrative operations** (§9.6): two different people for every dangerous operation; erasure has a 7-day cancellable wait; a model-version change needs passing checks and a comparison report before approval, swaps after catch-up replay with a seconds-long ingest pause, and can be rolled back. **C1 amendments:** optional `interventionId` (ALE-CR-001 CR-2) and `UNSPECIFIED` cognitive level. **Schema (§5.2):** concept and misconception ids become `TEXT` (taxonomy ids are not UUIDs); `processed_event` gains three dispositions; new tables `replica_version`, `concept_node`, `concept_edge` (the DDL v0.5 lacked), `item_option_misconception`, `outbox`, `admin_operation`, `erasure_confirmation`; `learner_concept_state.evidence_by_kind`; `state_transition.evidence_kind` / `source_reliability`. Requests to other teams: LS-CR-003 (updated), LS-CR-004 (§11.4).
+>
+> 26. **The weight function `W` is decided** (§3.4 step 4, closes §11.3 #7; guided decisions W-D1…W-D5, 2026-10-09). `W` returns two weights — one for the correct part of an observation, one for the incorrect part — and only two facts move them: `sourceReliability` scales both; the correct part is multiplied by `h_hint` (0.5) after a hint and by 0 when the learner reports `GUESSED`. **Deliberately not inputs:** the guess rate (already in step 3 — counting it again cost 10 correct MCQ answers 2.5 observations, 0.829 → 0.804), `confidence` (it signals *what kind* of not-knowing — a confident error points to a misconception — not *how much* evidence, and weighting it invites gaming), and `evidenceKind` (a conversational *claim* is not evidence at all and goes to exposure; a *demonstration* is weighed by `sourceReliability` like anything else). A wrong answer after a hint keeps full weight — failing even with help is strong evidence. `h_hint` is the one assumed constant: in `model_config`, sensitivity-checked (10 hinted successes → 0.902 / 0.921 / 0.932 for h = 0.3 / 0.5 / 0.7), to be replaced by a hint-strength field from the Task module when one exists. `verify_mastery_model.py`: 5811 checks.
+>
+> 27. **Context slices — contract C9** (§7.7; 2026-10-10, after a design talk with Eden). The learner's full picture is **one logical graph** — the shared ontology replica with this module's per-learner state laid over it — and any model working with the learner gets a **context slice**: a bounded, read-only projection of that graph around the concepts the conversation is about. **C9-D1** — the slice is model-agnostic structured data; each consumer converts it with its own adapter and passes its own size limits, so a new model needs no change here. **C9-D2** — the slice is computed on request, never stored here and never written back to: what a conversation teaches or reveals returns as `ExposureEvent` / `EvidenceEvent` through the Evidence Module. **C9-D3** — the slice is refreshed *during* a conversation through an opaque cursor: the consumer sends the cursor of its last slice and receives only what changed (`mode = DELTA`), or the whole slice when a delta would be unsafe (`mode = FULL`, with a reason). **C9-D4** — a per-learner `learner_version` (new table `learner_head`, bumped once per write transaction under the per-learner lock AP-2 already holds) stamps every changed row, which makes a delta exact; label crossings caused by decay alone are added, so a delta never hides a change a full read would show. **C9-D6** — members beyond `maxNodes` are ranked by `score = need × relevance` (need = 1 − mastery after decay; relevance = strongest path product of edge strengths, or misconception activation), returned on every node; no tuning constants — replaces a fixed priority order that ranked by distance alone. **C9-D5** — each node carries pointers to its most recent direct evidence and exposure (`recentEvidence`, `recentExposure`, default 3 each): event id, kind, outcome, time and the upstream reference (`sourceRef` / `itemId` / `contentRef`). Pointers, never text: this module stores no conversation content, and a consumer that wants the sentence fetches it from the conversation store by reference. New encrypted column `state_transition.source_ref`. **C1/C2 amendment:** optional `basedOnLearnerVersion` — the state the model was looking at when the evidence or exposure was produced; recorded, never used by the update math. Schemas: `contracts/context-slice-request.schema.json`, `contracts/context-slice.schema.json`. Request to consumers: **LS-CR-005** (§11.4).
+>
+> 28. **Ownership resolved — blocks 1–5 are one owner** (2026-10-10, Kody). The team's module map places Domain Knowledge (1), Task / Assessment (2), Evidence (3), the Learner State Orchestrator (4) and the Learner State Module (5) under "Learner State Knowledge"; Kody confirmed all five are his. Consequences: (a) **LS-CR-001 is agreed** — the concept-level `taxonomy_id` never changes, including on a rename; (b) Kody is the content approver of prerequisite edges and their `strength` (Domain Knowledge's Candidate Knowledge → Graph Validation step); (c) LS-CR-001…004's asks of Domain Knowledge, Task and Evidence become **internal contracts between his own components** — kept as boundaries (the `IDomainGraph` port and the signed evidence/exposure contracts stay; learner input still never changes ontology structure), no longer requests to other people; what remains external is the analytics warehouse (Diagnosis) in LS-CR-004 and the consumers in LS-CR-005. Not yet designed: blocks 1–3 themselves.
+>
+> 29. **Block 1 starts from zero and is the only id minter** (2026-10-10, Kody). The `silver_content_taxonomy` table in `01-proposal/` (final presentation, slide 29) is a proposal-stage idea, not an implementation with real data — and its sketch derives identity from a hash of names, exactly what LS-CR-001 forbids — so there is nothing to import. Everything in `01-proposal/` is the general idea only; it is not a source of truth for any design decision. Block 1 (Domain Knowledge) mints every concept id itself, once, never from the name; the analytics warehouse becomes a consumer of `OntologyChanged` and never creates or edits concepts. The field keeps the name `taxonomy_id` (C1-D2); only its producer changes.
+>
+> 30. **Concept id format: `C-` + a six-digit sequence number** (2026-10-10, Kody; e.g. `C-000142`). Minted only by block 1 from one database sequence; never reused, never derived from the name or from the position in the hierarchy (a readable id such as `cs.recursion.base-case` was rejected: when a concept moves to another topic or is renamed, the id starts to lie and someone "fixes" it, orphaning every learner's state). The id is immutable at the database level (updates of the id column are rejected; a change is a new id plus an explicit LS-CR-001 operation). Readability comes from the current name shown next to the id in every log line and screen: `C-000142 (recursion base case)`. Every taxonomy node, at any level, uses this one id space; `level` is an attribute, not part of the id.
+>
+> 31. **Misconception ids: `M-` + a six-digit number from a separate sequence** (2026-10-10, Kody; e.g. `M-000017`). Same rules as concept ids (#30): minted only by block 1, immutable, never from the name, shown with the current name. Distinct prefixes make a misconception id passed where a concept id belongs a validation error at the boundary instead of a silent update to an unrelated concept. **Applied to every contract:** `^C-[0-9]{6}$` on every concept / taxonomy-node id field and `^M-[0-9]{6}$` on every misconception id field in `contracts/` (evidence targets, exposure, state-changed, read views, ontology and item-bank operations, context slices); all nine schemas meta-validated, with valid and invalid samples (a path-style id and an `M-` id in a concept field are both rejected).
+>
+> 32. **Edge strength is chosen as one of three levels** (2026-10-10, Kody). The approver (Kody) picks `ESSENTIAL` (cannot be understood without it), `HELPFUL` (much easier with it) or `WEAK` (loosely related) — one question per edge: "can this concept be understood without that one?". A free number was rejected: 0.70 vs 0.75 is false precision, inconsistent across hundreds of approvals, and an LLM-proposed decimal looks verified when it is not. Both the level and the derived `strength` are stored and sent (`OntologyChanged.edge.strengthLevel`, `.strength`); the mapping lives in versioned `model_config` — default **0.9 / 0.6 / 0.3** — so changing it is a config version plus replay, never an edit of edges. **Stated assumption:** the three numbers are not measured. Decisions depend mostly on their order (recursion example: 0.77 vs 0.12); the Evaluation module checks how sensitive slices and readiness are to the mapping, and later learner data may propose level changes for re-approval.
+>
+> 33. **Open domain: an approved core plus extensions that grow from conversations** (2026-10-10, Kody). The knowledge comes from every learner's conversations with many AI models, so the topics are open; per-edge manual approval cannot scale, and a shared graph fed by conversations is exposed to duplicates, personal data and poisoning. Chosen structure (the module map's Core Ontology + Domain Extensions + Candidate Knowledge + Graph Validation): **(a) core** — one domain Kody approves by hand, where evaluation happens; **(b) candidates** — a concept or edge extracted from a conversation is minted once (normal `C-` id) as **learner-private**: visible and trackable only for the learner it came from, absent from every other learner's slice; **(c) promotion** to the shared graph keeps the same id (so accumulated state survives) and requires **all** of: not a duplicate of a shared concept (else merged into it); mentioned by at least **k distinct learners**; no personal data in the name (people, organisations, projects, addresses, code identifiers); found in trusted reference material, not only in conversations; placed under a parent in the hierarchy; human sampling by Kody (every promotion inside the core domain). **k is derived, not guessed:** k = size of the largest group that shares private work + 1 (k-anonymity; teams of 3 → k = 4), kept in versioned config with that rationale. At prototype scale few candidates will reach k, so the shared graph will be mostly the core; the mechanism is built and evaluated anyway. **Open follow-ups (not yet designed):** how learner-private nodes travel and are stored (they are learner data: RLS, erasure, and they must never reach the analytics warehouse or another learner's replica view as shared nodes); the entity-resolution method; the PII check; the "trusted reference" source.
+>
+> 34. **Learner-private candidates live in the learner layer** (2026-10-10, Kody; closes follow-up 1 of #33). New learner-scoped tables `learner_private_concept (learner_id, concept_id, name_encrypted, parent_id, created_at)` and `learner_private_edge (learner_id, from_id, to_id, strength_level)`: RLS with FORCE like every learner table (§9.3.1); the name is encrypted with the learner's DEK, so erasure destroys it (§9.4); a private node or edge is **never** published in `OntologyChanged` and never reaches the warehouse or another learner — only promotion publishes it, as an ordinary shared node with the same id. A context slice includes private candidates of the requesting learner only, which RLS already guarantees. Opened by this decision: promotion must count distinct learners across private candidates, which RLS deliberately prevents — the cross-learner comparison is the next decision.
+>
+> 35. **Counting distinct learners without reading names** (2026-10-10, Kody). The extraction step emits each candidate under a **canonical name** (English, normalised form); a fingerprint `HMAC(fingerprint_key, canonical_name)` is stored with it. Counting for promotion runs over `candidate_mention (fingerprint, learner_pseudonym, first_seen_at)` with `learner_pseudonym = HMAC(pseudonym_key, learner_id)` — no names and no real learner ids, so the table needs no cross-learner read of learner tables. Only a fingerprint group that reaches **k** distinct pseudonyms has its names decrypted, by the promotion job, for the personal-data check and Kody's review. Consequence: a name mentioned by fewer than k learners (the "secret project" case) is never decrypted by anyone but its own learner. Both keys live in KMS with the other keys (§9.2.1), so database access alone cannot test guessed names against fingerprints. Erasure deletes the learner's rows by recomputing the pseudonym. Rejected: a privileged job that decrypts every candidate (one component sees every secret); fingerprints without canonicalisation (synonyms never meet). Known weakness: promotion depends on how consistently the LLM canonicalises names — measured by the Evaluation module.
+>
+> 36. **Entity resolution: when unsure, keep concepts separate** (2026-10-10, Kody; closes follow-up 2 of #33). The cost of the two errors is asymmetric: a wrong merge pools two concepts' evidence into one state and cannot be split afterwards (nobody can tell which evidence belonged where); a wrong separation is repaired later by the existing `MERGE` operation (LS-CR-001), which pools the evidence losslessly. Method, in order: **(1)** exact match of the canonical name against a shared concept → same concept; **(2)** semantic retrieval — embedding of name + description, the five nearest shared concepts — used only to find candidates, never to decide; **(3)** an LLM judge receives the new concept and the candidates and answers `SAME`, `DIFFERENT` or `UNSURE` with a stated reason. Only `SAME` maps the candidate onto the existing id; `DIFFERENT` and `UNSURE` keep it separate, and `UNSURE` also goes to Kody's review queue. No numeric similarity threshold is invented: the decision is an explicit verdict with a reason that can be audited; the retrieval width (5) only bounds the judge's input. The Evaluation module measures the judge's wrong-merge rate on a labelled sample.
+>
+> 37. **Personal-data check: two layers** (2026-10-10, Kody; closes follow-up 3 of #33). **Layer 1 — trusted reference (the decisive condition):** a name that does not appear in trusted reference material is not promoted; this already stops most leaks ("Omega billing service retry logic", "Dana's sorting trick"). **Layer 2 — personal-data judge (defence in depth):** an LLM checks whether the name contains a person, organisation, product, place or contact detail that is not part of the reference context, answering `CLEAN` or `CONTAINS_PERSONAL_DATA`. A fixed deny-list was rejected (names of people, companies and projects cannot be enumerated), and so was a rule that blocks every personal name — it would wrongly stop "Dijkstra's algorithm", which is legitimate because it is in every textbook. A candidate stopped by either layer **stays learner-private permanently**; it is not deleted, because for its learner it is a real concept being learned.
+>
+> 38. **"Trusted reference material" defined** (2026-10-10, Kody; closes follow-up 4 of #33). **Core:** the course materials Kody uploads. **Extensions:** additionally, a Wikipedia article whose Wikidata class (`instance of`) is a concept, not an entity — e.g. *Dijkstra's algorithm* (algorithm) qualifies; articles about people, organisations, businesses, products or places do not, even though they exist (this closes the "Omega has a Wikipedia page" hole). The LLM's own knowledge is **not** a reference: the model that extracted a concept cannot also vouch for it (circular); its role stays the layer-2 personal-data judge (#37). Consequence to design later: Wikidata is an external dependency of block 1 — query through an allow-listed egress with caching, or use a periodic dump, so promotion never depends on a live third-party call. With #34–#38, all four follow-ups of #33 are closed.
+>
+> 39. **No instructor role; no override endpoint** (2026-12-13, Kody). Lumilo targets self-directed learning, and the SRS keeps a teacher-facing product out of scope (NG-10). v0.5 still assumed an instructor: a `POST /learners/:id/overrides` endpoint, a `MANUAL_OVERRIDE` transition type, instructor-applied late evidence and threat T8. All four are removed. The only write path into learner state is now evidence, and a learner who disagrees with the model corrects it only by producing evidence ("I already know this" opens a probe; disputing a misconception opens a discriminating item, §3.8). `DEFERRED_LATE` evidence is applied by an operator through the admin interface (§9.6 item 5). **Open follow-up:** the learner UI design lets a learner delete a single evidence record; this module has no per-event retraction today (only whole-learner erasure, §9.4) — deciding whether to support it, and how it fits AP-1, is the next decision.
 >
 > **Technology stack of record:** see **Appendix C**.
 
@@ -66,6 +98,8 @@ It is the only *stateful* component in the pipeline. The Domain Knowledge module
 | R7 | Retain an auditable history of state transitions | 5 — State History |
 | R8 | Serve read queries to Diagnosis and Adaptive engines at low latency | — (implicit) |
 | R9 | Record what each learner has been **exposed to** (taught, shown, practised), separately from what they are believed to know (§3.10) | 5 — Concept Knowledge State *(v0.5)* |
+| R10 | Compute the weight of each piece of evidence from the facts it carries (§6.1) | 3 — Weighting moves here *(v0.6)* |
+| R11 | Publish every state change and every erasure to downstream consumers, reliably (§7.6) | — *(v0.6)* |
 
 ### 1.3 Explicitly out of scope
 
@@ -244,7 +278,7 @@ Beta(α₀, β₀)   with   α₀ + β₀ = n₀ = 2      (weak prior, ~2 pseudo
 
 The prior mean is derived, in order of preference:
 
-1. **Graph-informed** — if the learner has mastered concepts that this concept is a prerequisite *for*, raise the prior. If prerequisites of this concept are unmastered, lower it. (Requires `IDomainGraph.getNeighbours`.)
+1. **Graph-informed** — if the learner has mastered concepts that this concept is a prerequisite *for*, raise the prior. If prerequisites of this concept are unmastered, lower it. (Requires `IDomainGraph.getPrerequisites` / `getDependents`.)
 2. **Cohort-informed** — mean mastery of this `(concept, level)` across the learner's cohort.
 3. **Flat** — `Beta(0.6, 1.4)`, i.e. mean 0.3, reflecting "probably not known yet".
 
@@ -252,7 +286,7 @@ For the prototype, implement (3) with (1) behind a feature flag. Do not start wi
 
 ### 3.4 Evidence update
 
-An `EvidenceEvent` carries an outcome and a weight. Update proceeds in a fixed order — **the order matters and must not be rearranged**:
+An `EvidenceEvent` carries an outcome; its weight `w` is computed from the event by this module (§6.1, v0.6). Update proceeds in a fixed order — **the order matters and must not be rearranged**:
 
 **Step 1 — bring state to the present (decay).** See §3.5. Produces `(α', β')`.
 
@@ -283,14 +317,36 @@ q = c · q_correct + (1 − c) · q_incorrect
 
 *Still an approximation, and named as such:* it reads "60% credit" as "60% of a correct observation". A rubric-aware likelihood (which rubric criteria were met) would be more faithful and needs per-item rubric data the prototype does not have.
 
-**Step 4 — weighted Beta update.**
+**Step 4 — weighted Beta update.** *(v0.6: component-wise, with the weight function `W`)*
 
 ```
-α'' = α' + w·q
-β'' = β' + w·(1 − q)
+(w_c, w_i) = W(event)                      — weight of the correct part, of the incorrect part
+α'' = α' + w_c·c·q_correct + w_i·(1 − c)·q_incorrect
+β'' = β' + w_c·c·(1 − q_correct) + w_i·(1 − c)·(1 − q_incorrect)
 ```
 
-`w ∈ (0, 1]` is the evidence weight supplied by the Evidence Module (block 3 — `Weighting`), reflecting item quality, response time plausibility, and whether the item was a strong or weak discriminator for this concept.
+With `w_c = w_i = w` this is exactly `α' + w·q`, `β' + w·(1 − q)` — bit-identical on binary outcomes, so every v0.5 number stands.
+
+**The weight function `W`** *(v0.6, decisions W-D1…W-D5)*:
+
+```
+r   = sourceReliability                    — how sure the source / extraction is (1 for a scored MCQ)
+m   = (hadInstruction ? h_hint : 1) × (reasonType = GUESSED ? 0 : 1)
+w_c = r · m        w_i = r
+```
+
+| Input | In `W`? | Why |
+|---|---|---|
+| `sourceReliability` | **yes**, both parts | an uncertain extraction is less evidence, whatever it says |
+| hint before answering | **yes**, correct part only | an assisted success proves less; failing *with* help proves more, so the incorrect part keeps full weight. Step 5 is a different question — whether the hint *taught* something — so this is not double counting |
+| `reasonType = GUESSED` | **yes**, correct part ×0 | step 3 only knows the *average* chance of a guess; the learner has told us *this* answer was one. Zero, not negative: if honesty lowered mastery, learners would stop reporting it |
+| guess rate | **no** | already in step 3; counting it twice cost 10 correct 4-option answers 2.5 observations (0.829 → 0.804) and would also have discounted *wrong* answers for no reason |
+| `confidence` | **no** | says *what kind* of not-knowing (a confident error signals a misconception), not *how much* evidence; weighting it invites gaming. Stored and returned to Diagnosis; a per-learner calibration metric is future work |
+| `evidenceKind` | **no** | a conversational *claim* ("now I understand") is not evidence — it is sent as exposure (§3.10) and the ALE probes it; a *demonstration* is weighed by `r` like any other evidence |
+
+`h_hint = 0.5` is the one assumed constant: it is in `model_config` (§3.9), versioned, sensitivity-checked in `verify_mastery_model.py` (ten hinted successes give 0.902 / 0.921 / 0.932 for h = 0.3 / 0.5 / 0.7 — the assumption moves the answer by about three points), and should be replaced by a hint-strength field from the Task module when one exists.
+
+`w_c, w_i ∈ [0, 1]` are computed by this module from the event (§6.1, C1-D4) — the Evidence Module supplies only `sourceReliability`. A weight of 0 on the correct part (a reported guess) leaves the state unchanged.
 
 **Step 5 — learning transition (BKT `P(T)`).** Applied only when the interaction included instruction or feedback:
 
@@ -424,6 +480,7 @@ All parameters live in a versioned config, **not** in code. The config version i
 | `UNKNOWN` conf. threshold | — | 0.50 | global | ≈ 2 effective observations |
 | `DECAYED` peak / current | — | 0.70 / 0.60 | global | §3.6 |
 | Late-evidence bound | `late_bound` | 7 d | global | §6.5 — beyond it, evidence is recorded and deferred, not applied |
+| Hint weight | `h_hint` | 0.5 | global | §3.4 step 4 — weight of the *correct* part after a hint. **An assumption**, sensitivity-checked; replace with a hint-strength field when the Task module has one *(v0.6)* |
 
 Per-concept parameters default to the global value; the Evaluation/Validation system's `Confidence Calibration` output is what will eventually tune them per concept.
 
@@ -453,7 +510,7 @@ Rules:
 3. **No propagation.** A lesson on recursion does not expose its prerequisites. Exposure records what was actually shown.
 4. **No decay.** Exposure is a historical fact, not a belief. Consumers judge recency from `lastExposedAt`.
 5. **The existing `hadInstruction` flag on `EvidenceEvent` is unchanged.** It gates the BKT learning transition for feedback *within* an assessed interaction (§3.4 step 5); exposure records instruction that happens *outside* one. An assessed interaction with `hadInstruction = true` also writes one `PRACTICE` exposure.
-6. **`CONVERSATION` exposure is the weakest signal and stays exposure only.** Inferring *knowledge* from a chat is the Evidence Module's job and, if done, arrives as an ordinary `EvidenceEvent` with a low `weight` (§11.3 #3).
+6. **`CONVERSATION` exposure is the weakest signal and stays exposure only.** Inferring *knowledge* from a chat is the Evidence Module's job and, if done, arrives as an ordinary `EvidenceEvent` with `evidenceKind = 'CONVERSATION'` and a low `sourceReliability` (§6.1).
 
 Mastery labels (§3.6) are **unchanged**. Exposure is returned alongside them (§7.2), and the Diagnosis Engine combines the two. Adding a `NOT_TAUGHT` label instead would have changed a contract two consumers already build against, and would have made labelling depend on an input that may be absent.
 
@@ -535,14 +592,13 @@ Per learner there are two independent layers over the same concept ids: **belief
 -- ───────────────────────────────────────────────────────────────
 -- Enumerations
 -- ───────────────────────────────────────────────────────────────
-CREATE TYPE cognitive_level AS ENUM ('REMEMBER','UNDERSTAND','APPLY','ANALYZE');
+CREATE TYPE cognitive_level AS ENUM ('REMEMBER','UNDERSTAND','APPLY','ANALYZE','UNSPECIFIED');  -- UNSPECIFIED: v0.6, §5.5a
 
 CREATE TYPE transition_type AS ENUM (
   'INITIALIZATION',   -- prior materialised into a real row
   'EVIDENCE',         -- direct evidence from an assessed interaction
   'PROPAGATED',       -- damped, derived from another update (prereq or cognitive axis)
   'MIGRATION',        -- ontology or model-version rewrite
-  'MANUAL_OVERRIDE',  -- instructor correction; always auditable
   'REORDER'           -- re-fold after late evidence (§6.5); history is appended, never rewritten
 );
 
@@ -553,7 +609,7 @@ CREATE TYPE evidence_outcome AS ENUM ('CORRECT','INCORRECT','PARTIAL','SKIPPED')
 -- ───────────────────────────────────────────────────────────────
 CREATE TABLE learner_concept_state (
     learner_id            UUID              NOT NULL,
-    concept_id            UUID              NOT NULL,
+    concept_id            TEXT              NOT NULL,   -- concept-level taxonomy_id (v0.6, C1-D2)
     cognitive_level       cognitive_level   NOT NULL,
 
     -- Beta posterior.  NUMERIC, not DOUBLE PRECISION — see §5.6.
@@ -576,9 +632,11 @@ CREATE TABLE learner_concept_state (
     -- provenance / audit
     direct_evidence_count INTEGER           NOT NULL DEFAULT 0,
     derived_evidence_count INTEGER          NOT NULL DEFAULT 0,
+    evidence_by_kind      JSONB             NOT NULL DEFAULT '{}',  -- direct evidence per evidenceKind (v0.6, C5-D3)
     model_config_version  TEXT              NOT NULL,
     ontology_version      TEXT              NOT NULL,
-    state_version         BIGINT            NOT NULL DEFAULT 1,  -- optimistic concurrency
+    state_version         BIGINT            NOT NULL DEFAULT 1,  -- optimistic concurrency; also LearnerStateChanged.stateVersion (§7.6)
+    changed_at_learner_version BIGINT       NOT NULL DEFAULT 0,  -- learner_head.learner_version of the last write to this row (v0.6, C9, §7.7)
     updated_at            TIMESTAMPTZ       NOT NULL DEFAULT now(),
 
     PRIMARY KEY (learner_id, concept_id, cognitive_level),
@@ -592,8 +650,10 @@ CREATE TABLE learner_concept_state (
 -- every read is scoped by learner; this is the index that matters
 CREATE INDEX idx_lcs_learner        ON learner_concept_state (learner_id);
 CREATE INDEX idx_lcs_learner_concept ON learner_concept_state (learner_id, concept_id);
--- cross-learner analytics (Evaluation module only)
+-- cross-learner analytics: offline Evaluation jobs on a read replica only — never the public API (§7.1 rule 5)
 CREATE INDEX idx_lcs_concept        ON learner_concept_state (concept_id, cognitive_level);
+-- context-slice deltas: "rows of this learner changed after version v" (v0.6, C9, §7.7)
+CREATE INDEX idx_lcs_learner_version ON learner_concept_state (learner_id, changed_at_learner_version);
 
 -- ───────────────────────────────────────────────────────────────
 -- Append-only history — the actual system of record (AP-1)
@@ -601,7 +661,7 @@ CREATE INDEX idx_lcs_concept        ON learner_concept_state (concept_id, cognit
 CREATE TABLE state_transition (
     transition_id         UUID              PRIMARY KEY,   -- UUIDv7: sortable by time
     learner_id            UUID              NOT NULL,
-    concept_id            UUID              NOT NULL,
+    concept_id            TEXT              NOT NULL,   -- concept-level taxonomy_id (v0.6, C1-D2)
     cognitive_level       cognitive_level   NOT NULL,
 
     transition_type       transition_type   NOT NULL,
@@ -616,9 +676,12 @@ CREATE TABLE state_transition (
 
     -- the inputs that produced the change (explainability)
     outcome               evidence_outcome,
-    weight                NUMERIC(9,6),
+    weight                NUMERIC(9,6),                    -- computed here by W (v0.6, C1-D4)
+    evidence_kind         TEXT,                            -- MCQ / OPEN / CONVERSATION / CODE (v0.6)
+    source_reliability    NUMERIC(9,6),                    -- input to W, as received (v0.6)
     responsibility_q      NUMERIC(9,6),                    -- §3.4 step 3
     item_id               BYTEA,           -- encrypted with the learner's DEK (§9.4)
+    source_ref            BYTEA,           -- C1 sourceRef (conversation segment / artefact id), DEK-encrypted (§9.4); served as a pointer in context slices (v0.6, C9-D5)
 
     -- propagation provenance
     derived_from          UUID REFERENCES state_transition(transition_id),
@@ -651,10 +714,14 @@ CREATE TABLE processed_event (
     processed_at          TIMESTAMPTZ       NOT NULL DEFAULT now(),
     outcome_digest        TEXT              NOT NULL,  -- hash of resulting transitions; detects replay divergence
     disposition           TEXT              NOT NULL DEFAULT 'APPLIED'
-                          CHECK (disposition IN ('APPLIED','DEFERRED_LATE')),   -- §6.5
-    deferred_payload      BYTEA,            -- full signed EvidenceEvent, DEK-encrypted (§9.4); only when DEFERRED_LATE
+                          CHECK (disposition IN ('APPLIED','DEFERRED_LATE',          -- §6.5
+                                                 'UNRESOLVED_TARGET',                -- v0.6, C1-D1: target above concept level
+                                                 'PENDING_ONTOLOGY',                 -- v0.6, §5.5a: waits for the replica
+                                                 'UNKNOWN_CONCEPT')),                -- v0.6, §5.5a: dead-lettered
+    deferred_payload      BYTEA,            -- full signed event, DEK-encrypted (§9.4); kept whenever it may be applied later
     CONSTRAINT deferred_has_payload
-        CHECK ((disposition = 'DEFERRED_LATE') = (deferred_payload IS NOT NULL))
+        CHECK ((disposition IN ('DEFERRED_LATE','UNRESOLVED_TARGET','PENDING_ONTOLOGY','UNKNOWN_CONCEPT'))
+               = (deferred_payload IS NOT NULL))
 );
 
 -- ───────────────────────────────────────────────────────────────
@@ -662,7 +729,7 @@ CREATE TABLE processed_event (
 -- ───────────────────────────────────────────────────────────────
 CREATE TABLE learner_misconception_state (
     learner_id            UUID              NOT NULL,
-    misconception_id      UUID              NOT NULL,
+    misconception_id      TEXT              NOT NULL,   -- id from the Domain module (v0.6)
 
     alpha                 NUMERIC(12,6)     NOT NULL,
     beta                  NUMERIC(12,6)     NOT NULL,
@@ -676,6 +743,7 @@ CREATE TABLE learner_misconception_state (
     resolved_at           TIMESTAMPTZ,                     -- set when activation drops below threshold
     model_config_version  TEXT              NOT NULL,
     state_version         BIGINT            NOT NULL DEFAULT 1,
+    changed_at_learner_version BIGINT       NOT NULL DEFAULT 0,  -- v0.6, C9 (§7.7)
 
     PRIMARY KEY (learner_id, misconception_id)
 );
@@ -693,7 +761,7 @@ CREATE TYPE exposure_source AS ENUM
 CREATE TABLE exposure_event (
     exposure_event_id     UUID              PRIMARY KEY,   -- idempotency key, from the Evidence Module
     learner_id            UUID              NOT NULL,
-    concept_id            UUID              NOT NULL,
+    concept_id            TEXT              NOT NULL,   -- concept-level taxonomy_id (v0.6, C1-D2)
     source                exposure_source   NOT NULL,
     content_ref           BYTEA,            -- lesson/material id, DEK-encrypted (§9.4)
     duration_seconds      INTEGER,          -- optional, as reported by the source
@@ -709,11 +777,12 @@ CREATE INDEX idx_ee_learner_concept ON exposure_event (learner_id, concept_id, o
 -- snapshot, rebuildable from exposure_event
 CREATE TABLE learner_concept_exposure (
     learner_id            UUID              NOT NULL,
-    concept_id            UUID              NOT NULL,
+    concept_id            TEXT              NOT NULL,   -- concept-level taxonomy_id (v0.6, C1-D2)
     first_exposed_at      TIMESTAMPTZ       NOT NULL,
     last_exposed_at       TIMESTAMPTZ       NOT NULL,
     exposure_count        INTEGER           NOT NULL CHECK (exposure_count > 0),
     count_by_source       JSONB             NOT NULL,      -- {"LESSON": 2, "PRACTICE": 5, ...}
+    changed_at_learner_version BIGINT       NOT NULL DEFAULT 0,  -- v0.6, C9 (§7.7)
     PRIMARY KEY (learner_id, concept_id)
 );
 
@@ -727,6 +796,88 @@ CREATE TABLE model_config (
     is_active             BOOLEAN           NOT NULL DEFAULT false
 );
 CREATE UNIQUE INDEX one_active_config ON model_config (is_active) WHERE is_active;
+
+-- ───────────────────────────────────────────────────────────────
+-- v0.6 — Reference-data replicas (§5.5a): ontology (C3) and item bank (C4)
+-- ───────────────────────────────────────────────────────────────
+CREATE TABLE replica_version (
+    kind                  TEXT              PRIMARY KEY CHECK (kind IN ('ONTOLOGY','ITEM_BANK')),
+    version               BIGINT            NOT NULL,
+    checksum              TEXT              NOT NULL,
+    applied_at            TIMESTAMPTZ       NOT NULL DEFAULT now()
+);
+
+CREATE TABLE concept_node (
+    concept_id            TEXT              PRIMARY KEY,   -- taxonomy_id, immutable (LS-CR-001)
+    level                 TEXT              NOT NULL CHECK (level IN ('DOMAIN','TOPIC','SUBTOPIC','CONCEPT')),
+    parent_id             TEXT              REFERENCES concept_node(concept_id),
+    name                  TEXT              NOT NULL,
+    deprecated            BOOLEAN           NOT NULL DEFAULT false
+);
+
+CREATE TABLE concept_edge (
+    from_id               TEXT              NOT NULL REFERENCES concept_node(concept_id),
+    to_id                 TEXT              NOT NULL REFERENCES concept_node(concept_id),
+    relation              TEXT              NOT NULL CHECK (relation IN ('PREREQUISITE_OF','PART_OF','RELATED_TO')),
+    strength              NUMERIC(9,6)      NOT NULL CHECK (strength > 0 AND strength <= 1),  -- approved edges only (C3-D5)
+    PRIMARY KEY (from_id, to_id, relation)
+);
+
+CREATE TABLE item_option_misconception (
+    item_id               TEXT              NOT NULL,
+    option_id             TEXT              NOT NULL,
+    misconception_id      TEXT              NOT NULL,
+    PRIMARY KEY (item_id, option_id, misconception_id)
+);
+
+-- ───────────────────────────────────────────────────────────────
+-- v0.6 — Transactional outbox (§7.6, C7)
+-- ───────────────────────────────────────────────────────────────
+CREATE TABLE outbox (
+    event_id              UUID              PRIMARY KEY,   -- UUIDv7; consumers dedupe on it
+    event_type            TEXT              NOT NULL CHECK (event_type IN ('LearnerStateChanged','LearnerErased')),
+    learner_id            UUID              NOT NULL,      -- partition key downstream
+    payload               JSONB             NOT NULL,      -- per contracts/*.schema.json
+    created_at            TIMESTAMPTZ       NOT NULL DEFAULT now(),
+    published_at          TIMESTAMPTZ,                     -- NULL until the relay confirms
+    attempts              INTEGER           NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_outbox_unpublished ON outbox (created_at) WHERE published_at IS NULL;
+
+-- ───────────────────────────────────────────────────────────────
+-- v0.6 — Administrative operations (§9.6, C8)
+-- ───────────────────────────────────────────────────────────────
+CREATE TABLE admin_operation (
+    operation_id          UUID              PRIMARY KEY,
+    kind                  TEXT              NOT NULL CHECK (kind IN ('ERASURE','MODEL_VERSION_CHANGE')),
+    subject               TEXT              NOT NULL,      -- learner_id for ERASURE, target model version otherwise
+    requested_by          TEXT              NOT NULL,
+    requested_at          TIMESTAMPTZ       NOT NULL DEFAULT now(),
+    approved_by           TEXT,
+    approved_at           TIMESTAMPTZ,
+    execute_after         TIMESTAMPTZ,                     -- ERASURE: approved_at + 7 days, cancellable until then
+    cancelled_at          TIMESTAMPTZ,
+    executed_at           TIMESTAMPTZ,
+    comparison_report     JSONB,                           -- MODEL_VERSION_CHANGE: required before approval
+    CONSTRAINT two_people CHECK (approved_by IS NULL OR approved_by <> requested_by),
+    CONSTRAINT report_before_approval
+        CHECK (kind <> 'MODEL_VERSION_CHANGE' OR approved_by IS NULL OR comparison_report IS NOT NULL)
+);
+
+CREATE TABLE erasure_confirmation (
+    operation_id          UUID              NOT NULL REFERENCES admin_operation(operation_id),
+    consumer              TEXT              NOT NULL,      -- e.g. 'analytics-warehouse'
+    confirmed_at          TIMESTAMPTZ,                     -- NULL ⇒ still pending; alert when overdue
+    PRIMARY KEY (operation_id, consumer)
+);
+
+-- ───────────────────────────────────────────────────────────────
+-- Per-learner change counter (v0.6, C9) — makes context-slice deltas exact (§7.7)
+-- ───────────────────────────────────────────────────────────────
+CREATE TABLE learner_head (
+    learner_id            UUID              PRIMARY KEY,
+    learner_version       BIGINT            NOT NULL DEFAULT 0   -- +1 exactly once per write transaction for this learner
+);
 ```
 
 ### 5.3 Decay lives in the application layer only — single source of truth
@@ -830,9 +981,23 @@ Why this is affordable here specifically: the ontology is *small and slow-moving
 
 **Consistency model:** the system becomes eventually consistent with respect to ontology topology, and that is the correct trade. If a prerequisite edge is added at 14:00 and Learner State applies it at 14:00:03, three seconds of propagation used the previous topology. The affected transitions are identifiable by `ontology_version` and can be replayed (AP-1). Trading three seconds of topology staleness for the removal of a hard availability dependency on the write path is a clear win.
 
-**Degradation is already specified** (§8.5): if the replica is stale or a concept id is unknown, the primary update still applies and only propagation is deferred. Losing an enrichment must never cost us the observation itself.
+**Degradation is already specified** (§8.5): if the replica is stale for a *known* concept, the primary update still applies and only propagation is deferred. Losing an enrichment must never cost us the observation itself. An *unknown* concept id is different since v0.6 — it may be a topic in a newer ontology — and is handled by version (§5.5a).
 
 ---
+
+### 5.5a Replication contracts — ontology (C3) and item bank (C4) *(v0.6)*
+
+**What the replica holds.** Every node carries `level` (`DOMAIN` / `TOPIC` / `SUBTOPIC` / `CONCEPT`) and `parentId`. This module decides by itself whether an evidence target is a concept — the event never says so — so a buggy or hostile sender cannot bypass the concept-only rule (§6.1). `parentId` drives the read-time roll-up of topic mastery. Only **approved** edges are replicated, and each must carry `0 < strength ≤ 1`; an edge without a strength fails validation. Candidate edges (the Domain module's candidate-knowledge / graph-validation stage) never reach this module, and whoever approves an edge sets its strength — no default is invented here.
+
+**Change messages.** `OntologyChanged = { version, previousVersion, operations[], checksum }`, `version` strictly increasing. `previousVersion` equal to the local version ⇒ apply in one transaction; a gap ⇒ apply nothing, request a **full** snapshot at the latest version, swap the replica in one transaction; an older or repeated version ⇒ ignore. A nightly job compares version and checksum with the Domain module regardless. Operations: node and edge add/update, plus LS-CR-001's `SPLIT`, `MERGE`, `REIDENTIFY`, `DEPRECATE` (§6.6).
+
+**Unknown concept id on an incoming event.** If the event's `ontologyVersion` is newer than the replica ⇒ disposition `PENDING_ONTOLOGY`, trigger a resync, apply automatically once the replica catches up. Otherwise ⇒ `UNKNOWN_CONCEPT`, dead letter and alert. An event with several targets waits **as a whole** if any target is pending — never half an event. No synchronous call to the Domain module on the ingest path.
+
+**Item bank (C4).** The misconception a chosen option points to is derived here from `selectedOptionId` through a local, versioned replica of the item bank, kept current by exactly the mechanism above (`ItemBankChanged`, same fields). The event's `selectedDistractorId` is kept for audit only. A corrected distractor mapping is therefore a replay, not a data repair — *log the raw observation, derive later*. The guess rate stays in the event (`itemParams.guessRate`): it depends on the moment (a hint may have removed options), which the item bank cannot know.
+
+**Untagged cognitive level (C4-D2).** A target with no Bloom level arrives as `UNSPECIFIED`. It counts toward the concept's overall mastery, never toward a specific level, never propagates across levels (§3.7), and reads report how much evidence was `UNSPECIFIED`. A default level was rejected: ten untagged `APPLY` successes filed as `UNDERSTAND` would show a "understands but cannot apply" gap that does not exist.
+
+Schemas: `contracts/ontology-changed.schema.json` (also used for `ItemBankChanged` with `kind`).
 
 ### 5.6 Numeric determinism — quantise at the persistence boundary, and only there
 
@@ -854,45 +1019,185 @@ Three rules make this work, and all three are easy to get wrong:
 
 ---
 
+### 5.7 Block 1 — Domain Knowledge: the concept graph *(v0.6, #28–#38)*
+
+**Owner and boundary.** Block 1 is Kody's (#28) and the **only** producer of concepts, misconceptions and the edges between them (#29). Learner State (blocks 4–5) reads it only through `IDomainGraph` and its replica (§5.4–§5.5a); learner input never changes the shared structure. Block 1 starts from zero — nothing is imported from `01-proposal/` (#29).
+
+**Three layers of the graph (#33).**
+
+| Layer | What it holds | Who approves | Visible to |
+|---|---|---|---|
+| **Core** | one domain, built from Kody's uploaded course materials | Kody, every node and edge | everyone |
+| **Shared extensions** | concepts promoted from conversations | the promotion rules below + Kody's sampling | everyone |
+| **Learner-private candidates** | concepts and edges extracted from one learner's conversations, not (yet) promoted | nobody — they never leave the learner layer | that learner only |
+
+**Identifiers (#30, #31).** Every taxonomy node, at any level, is `C-` + six digits from one database sequence; misconceptions are `M-` + six digits from a second sequence. Minted once by block 1, never reused, never derived from the name or the position in the hierarchy, immutable at the database level; `level` and `parentId` are attributes. Every log line and screen shows the current name next to the id: `C-000142 (recursion base case)`. Every contract validates `^C-[0-9]{6}$` / `^M-[0-9]{6}$` at the boundary.
+
+**Edges (#32).** Relation types as in `OntologyChanged` (`PREREQUISITE_OF`, `PART_OF`, `RELATED_TO`). The approver picks a level — `ESSENTIAL` (cannot be understood without it), `HELPFUL`, `WEAK` — and `strength` is derived through the versioned mapping in `model_config` (default 0.9 / 0.6 / 0.3, a stated assumption). Both are stored and published.
+
+**Pipeline — from a conversation to the shared graph.**
+
+```
+conversation ──► extraction (LLM): concepts, edges, CANONICAL name (English, normalised)
+                    │
+                    ▼
+            entity resolution (#36) against SHARED concepts
+              1 exact canonical match ──────────────► map to existing C-id
+              2 embedding top-5 (retrieval only)
+              3 LLM verdict SAME / DIFFERENT / UNSURE ─► SAME: map · else: keep separate
+                    │                                    (UNSURE → Kody's review queue)
+                    ▼ (no match)
+            mint C-id as LEARNER-PRIVATE (#34)  ── learner_private_concept / _edge
+            record mention (#35)               ── candidate_mention(fingerprint, pseudonym)
+                    │
+                    ▼  periodic promotion job
+            group by fingerprint; groups with ≥ k distinct pseudonyms only:
+              decrypt names of that group → checks, ALL required (#33):
+                not a duplicate of a shared concept (else MERGE into it)
+                trusted reference (#38): core materials, or a Wikipedia article
+                  whose Wikidata class is a concept, not an entity
+                personal-data judge (#37): CLEAN
+                has a parent in the hierarchy
+                Kody's sampling (every promotion inside the core domain)
+                    │
+              pass ─┴─► same C-id becomes SHARED ─► OntologyChanged (UPSERT_NODE / UPSERT_EDGE)
+              fail ───► stays learner-private permanently (never deleted for that reason)
+```
+
+**k (#33).** `k` = size of the largest group that shares private work + 1 (k-anonymity; project teams of 3 → `k = 4`), in versioned config with that rationale. At prototype scale few candidates reach `k`; the shared graph will be mostly the core, and the mechanism is evaluated anyway.
+
+**Tables owned by block 1.**
+
+```sql
+-- authoritative shared graph (the LS replica tables of §5.2 are its read model)
+CREATE SEQUENCE dk_concept_seq;        -- C-ids: 'C-' || lpad(nextval::text, 6, '0')
+CREATE SEQUENCE dk_misconception_seq;  -- M-ids
+
+CREATE TABLE dk_node (
+    id            TEXT PRIMARY KEY CHECK (id ~ '^C-[0-9]{6}$'),
+    level         TEXT NOT NULL CHECK (level IN ('DOMAIN','TOPIC','SUBTOPIC','CONCEPT')),
+    parent_id     TEXT REFERENCES dk_node(id),
+    name          TEXT NOT NULL,                 -- current display name; renames update this only
+    canonical_name TEXT NOT NULL,
+    layer         TEXT NOT NULL CHECK (layer IN ('CORE','EXTENSION')),
+    status        TEXT NOT NULL CHECK (status IN ('ACTIVE','DEPRECATED')),
+    reference_ref TEXT,                          -- uploaded material id or Wikidata id that qualified it
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE dk_edge (
+    from_id        TEXT NOT NULL REFERENCES dk_node(id),
+    to_id          TEXT NOT NULL REFERENCES dk_node(id),
+    relation       TEXT NOT NULL CHECK (relation IN ('PREREQUISITE_OF','PART_OF','RELATED_TO')),
+    strength_level TEXT NOT NULL CHECK (strength_level IN ('ESSENTIAL','HELPFUL','WEAK')),
+    approved_by    TEXT NOT NULL,
+    approved_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (from_id, to_id, relation)
+);
+CREATE TABLE dk_misconception (
+    id        TEXT PRIMARY KEY CHECK (id ~ '^M-[0-9]{6}$'),
+    name      TEXT NOT NULL,
+    concept_ids TEXT[] NOT NULL
+);
+-- id immutability: a trigger rejects any UPDATE that changes dk_node.id or dk_misconception.id
+
+-- learner layer (RLS + FORCE like every learner table, §9.3.1; name under the learner's DEK, §9.4)
+CREATE TABLE learner_private_concept (
+    learner_id     UUID NOT NULL,
+    concept_id     TEXT NOT NULL CHECK (concept_id ~ '^C-[0-9]{6}$'),
+    name_encrypted BYTEA NOT NULL,
+    parent_id      TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (learner_id, concept_id)
+);
+CREATE TABLE learner_private_edge (
+    learner_id     UUID NOT NULL,
+    from_id        TEXT NOT NULL,
+    to_id          TEXT NOT NULL,
+    strength_level TEXT NOT NULL CHECK (strength_level IN ('ESSENTIAL','HELPFUL','WEAK')),
+    PRIMARY KEY (learner_id, from_id, to_id)
+);
+
+-- promotion counting without names or real learner ids (#35)
+CREATE TABLE candidate_mention (
+    fingerprint       TEXT NOT NULL,   -- HMAC(fingerprint_key, canonical_name)
+    learner_pseudonym TEXT NOT NULL,   -- HMAC(pseudonym_key, learner_id)
+    first_seen_at     TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (fingerprint, learner_pseudonym)
+);
+
+CREATE TABLE dk_review_queue (           -- UNSURE verdicts, sampled promotions, core proposals
+    review_id   UUID PRIMARY KEY,
+    kind        TEXT NOT NULL,           -- ENTITY_RESOLUTION / PROMOTION / CORE_EDGE / CORE_NODE
+    payload     JSONB NOT NULL,          -- for PROMOTION: only groups that already reached k
+    decided_by  TEXT, decided_at TIMESTAMPTZ, decision TEXT
+);
+```
+
+**Security.**
+- **Privacy of conversations.** A name seen by fewer than `k` learners is never decrypted outside its learner (#35). Both HMAC keys live in KMS (§9.2.1), so database access alone cannot test guessed names against fingerprints. Erasure deletes `learner_private_*` rows (and destroys the DEK) and the learner's `candidate_mention` rows by recomputing the pseudonym.
+- **Poisoning.** One learner cannot change the shared graph: everything starts private; promotion needs `k` distinct learners, an external reference, and passes Kody's sampling. Only approved shared nodes and edges are ever published.
+- **LLM output is untrusted input.** Extraction and judge outputs are validated against fixed schemas (ids, enums, lengths) before they touch any table; the LLM never writes SQL and never mints ids.
+
+**Measured by the Evaluation module (part 4).** Canonicalisation consistency (does the same concept get the same canonical name?), the entity-resolution wrong-merge rate on a labelled sample (#36), the personal-data judge's misses, precision of LLM-proposed core edges on a sample (cf. Dang 2021 / Jhajj 2024), and sensitivity of slices and readiness to the strength mapping (#32).
+
+**Not yet designed.** The extraction prompt and its output schema; the Wikidata access path (cached egress or periodic dump — promotion must not depend on a live third-party call, #38); the review screen; how `RELATED_TO` and `PART_OF` edges are proposed; misconception discovery.
+
 ## 6. The Update Pipeline (Orchestrator)
 
 ### 6.1 Input contract
 
-```typescript
-export interface EvidenceEvent {
-  eventId:        string;          // UUIDv7 — idempotency key, assigned by Evidence Module
-  tenantId:       string;          // see below — carried even while the prototype is single-tenant
-  learnerId:      string;
-  itemId:         string;
-  attemptId:      string;
+*Contract v1.0 (v0.6, decisions C1-D1…D5). The JSON Schema in `contracts/evidence-event.schema.json` is normative; this interface mirrors it.*
 
-  /** Concepts this item assesses, with the level and how strongly. */
+```typescript
+export type EvidenceKind = 'MCQ' | 'OPEN' | 'CONVERSATION' | 'CODE';
+
+export interface EvidenceEvent {
+  // ── envelope ──────────────────────────────────────────────
+  schemaVersion:   '1.0';          // inside the signature (ALE-CR-004)
+  eventId:         string;         // UUIDv7, minted once by the Evidence Module; = Diagnosis `evidence_id` (D5)
+  tenantId:        string;         // see below — carried even while the prototype is single-tenant
+  learnerId:       string;
+
+  // ── on what ───────────────────────────────────────────────
+  evidenceKind:    EvidenceKind;   // decides which fields below are required (D3)
+  itemId?:         string;         // required: MCQ, OPEN
+  attemptId?:      string;         // required: MCQ, OPEN
+  sourceRef?:      string;         // required: CONVERSATION, CODE — segment / artefact id
+  /** Concepts this evidence is about. conceptId = concept-level taxonomy_id (D2). */
   targets: Array<{
-    conceptId:      string;
-    cognitiveLevel: CognitiveLevel;
-    relevance:      number;        // 0..1 — how central this concept is to the item
+    conceptId:      string;        // an id above concept level ⇒ ledgered as UNRESOLVED_TARGET, no update (D1)
+    cognitiveLevel: CognitiveLevel; // UNSPECIFIED when the item is not tagged (C4-D2)
+    relevance:      number;        // (0..1] — how central this concept is to the item
   }>;
 
-  outcome:        'CORRECT' | 'INCORRECT' | 'PARTIAL' | 'SKIPPED';
-  partialCredit?: number;          // 0..1, required when outcome = PARTIAL
+  // ── what happened ─────────────────────────────────────────
+  outcome:         'CORRECT' | 'INCORRECT' | 'PARTIAL' | 'SKIPPED';
+  partialCredit?:  number;         // 0..1, required when outcome = PARTIAL
+  selectedOptionId?:     string;   // raw option (ALE-CR-004) — required: MCQ
+  selectedDistractorId?: string;   // audit only — misconceptions are derived here from selectedOptionId via the item-bank replica (C4-D1)
+  interventionId?: string;         // optional — the ALE plan item that produced this attempt, echoed back (ALE-CR-001 CR-2)
+  basedOnLearnerVersion?: number;  // optional (v0.6, C9) — learnerVersion of the context slice the model was looking at (§7.7); recorded, never used by the math
 
-  /** Distractor chosen, if any — maps to a misconception via the Task module. */
-  selectedDistractorId?: string;
+  // ── how the learner got there ─────────────────────────────
+  hadInstruction:  boolean;        // always required; gates the BKT learning transition (§3.4 step 5)
+  attemptNumber?:  number;         // required: MCQ, OPEN
+  elapsedMs?:      number;         // required: MCQ, OPEN
+  activeMs?:       number;         // optional (ALE-CR-004)
+  confidence?:     1 | 2 | 3 | 4 | 5;                               // optional, self-reported
+  secondChoiceOptionId?: string;                                    // optional
+  reasonType?:     'KNEW' | 'RECALLED' | 'ELIMINATED' | 'GUESSED'; // optional
 
-  /** Evidence quality, computed by the Evidence Module (block 3 — Weighting). */
-  weight:         number;          // 0..1
-
-  /** Item parameters needed for the slip/guess correction. */
-  itemParams: {
-    guessRate:    number;          // 1/k for k-option MCQ
+  // ── how much to trust it ──────────────────────────────────
+  /** How sure the source/extraction is; 1 for a scored MCQ. NOT a weight — w is computed here (D4). */
+  sourceReliability: number;       // 0..1
+  itemParams?: {                   // required: MCQ
+    guessRate:    number;          // effective rate for this attempt, not 1/optionCount (ALE-CR-004)
     slipRate?:    number;          // falls back to concept default
     optionCount?: number;
   };
 
-  /** Did this interaction include instruction/feedback? Gates the BKT learning transition. */
-  hadInstruction: boolean;
-
-  occurredAt:     string;          // ISO-8601, valid time
+  // ── when + provenance ─────────────────────────────────────
+  occurredAt:      string;         // ISO-8601, valid time
   ontologyVersion: string;
   provenance: {
     sourceService: string;
@@ -900,6 +1205,12 @@ export interface EvidenceEvent {
   };
 }
 ```
+
+**Required fields by kind (D3).** Always: the envelope, `evidenceKind`, `targets`, `outcome`, `hadInstruction`, `sourceReliability`, `occurredAt`, `ontologyVersion`, `provenance`. `MCQ` adds `itemId`, `attemptId`, `selectedOptionId`, `attemptNumber`, `elapsedMs`, `itemParams`; `OPEN` adds `itemId`, `attemptId`, `attemptNumber`, `elapsedMs`; `CONVERSATION` and `CODE` add `sourceRef`. A field is required only of the sources that can always supply it — otherwise sources invent values to pass validation, and an invented value is worse than a missing one.
+
+**The weight is computed here, not received (D4).** `W` is a pure function in the functional core, versioned under `modelVersion`, defined in §3.4 step 4: `sourceReliability` scales the observation, a hint halves the weight of a *correct* part, a reported guess zeroes it. Receiving a ready-made weight would bake an upstream policy into the log, and a later change of policy could not be replayed. **Conversation evidence must be a demonstration** (the learner explained, solved or erred) with an outcome; a self-claim ("now I understand") is sent as an `ExposureEvent`, not as evidence (W-D5).
+
+**Who serves evidence (D5).** This module keeps the full signed event together with what it did with it — disposition (`APPLIED`, `UNRESOLVED_TARGET`, `DEFERRED_LATE`, …), the computed `w`, `modelVersion`, the transitions it caused — and serves both to the Diagnosis Engine by `eventId` (C5). The Evidence Module cannot answer that question: it never sees `w` or the disposition.
 
 **`tenantId` is carried in the payload, not derived from it.** The prototype is single-tenant and no table is keyed by tenant (§11.3 #4), so this field is unused on the write path today. It is present anyway because of AP-1: **replay must be a pure function of the log.** If tenancy were recovered later by resolving `attemptId` against the Task module, or inferred from `provenance.sourceService`, then a replay run in two years would depend on that module's state *at that future moment* — and if the attempt record was archived, re-keyed, or the service now serves several tenants, the replay silently reconstructs the wrong thing. This is the same argument §5.5 makes for replicating the ontology rather than calling across the network on the ingest path. Note also that `sourceService` is a *service* identity, not a *tenant* identity; one service will serve many tenants.
 
@@ -920,12 +1231,15 @@ export interface ExposureEvent {
   durationSeconds?: number;
   occurredAt:      string;
   ontologyVersion: string;
+  basedOnLearnerVersion?: number;  // optional (v0.6, C9) — as on EvidenceEvent (§7.7)
 }
 ```
 
 Same envelope and controls as evidence: Ed25519-signed by the Evidence Module over an explicitly ordered field list (§9.2.1), delivered to `POST /internal/exposure`, network-restricted, idempotent on `eventId` through the same `processed_event` ledger. **Mapping material to concepts is upstream's job** — this module never parses lesson content; it receives concept ids. Processing is short: verify → claim → lock → append one `exposure_event` row per concept → upsert `learner_concept_exposure` → commit. No decay, no propagation, no Beta update. Late arrival is harmless: the snapshot is a min/max/count, which is order-independent, so no re-fold is needed.
 
 Requested from the Evidence Module as **LS-CR-002** (§11.4).
+
+**v0.6 (contract C2).** `schemaVersion` is added and signed. The same rules as evidence apply: concept-level ids only (an id above concept level is stored, not recorded as exposure); an unknown concept id is handled by version (§5.5a); same signing and idempotency ledger. Exposure never moves mastery. Schema: `contracts/exposure-event.schema.json`.
 
 ### 6.2 Exactly-once processing over at-least-once delivery
 
@@ -936,9 +1250,8 @@ Message delivery — whether Kafka or an in-process bus with retries — is at-l
 ```sql
 BEGIN;
   -- 1. Claim the event. Duplicate → 0 rows → abort, ack, done.
-  --    outcome_digest is not known yet: 'PENDING' until step 3 (v0.5, #24).
   INSERT INTO processed_event (evidence_event_id, learner_id, outcome_digest)
-  VALUES ($1, $2, 'PENDING')
+  VALUES ($1, $2, $3)
   ON CONFLICT (evidence_event_id) DO NOTHING
   RETURNING evidence_event_id;
 
@@ -947,8 +1260,6 @@ BEGIN;
   SELECT pg_advisory_xact_lock(hashtextextended($2::text, 0));
 
   -- 3. ... read state, apply §3.4, write transitions, upsert snapshot ...
-  --    then, still in this transaction:
-  UPDATE processed_event SET outcome_digest = $3 WHERE evidence_event_id = $1;
 COMMIT;
 ```
 
@@ -1023,7 +1334,7 @@ SignedEvidenceEvent
      │
      ▼
 [6] Primary update ──────── MasteryUpdater per target  (§3.4)        [pure]
-     │                      weight_effective = event.weight × target.relevance
+     │                      weight_effective = W(event) × target.relevance  (§6.1 D4)
      ▼
 [7] Cognitive propagation ─ downward, damped γ_c, depth ≤ 2          [pure]
      │
@@ -1077,7 +1388,7 @@ Two timestamps are stored:
 - `occurred_at` — **valid time**: when the learner actually did the thing.
 - `recorded_at` — **transaction time**: when the system found out.
 
-They differ for offline clients that sync later, for evidence re-derived from stored transcripts, and for manual instructor corrections.
+They differ for offline clients that sync later, for evidence re-derived from stored transcripts, and for deferred late evidence that an operator applies explicitly (§6.5).
 
 This enables the query the Evaluation module needs for `Confidence Calibration`:
 
@@ -1099,9 +1410,9 @@ which is `WHERE recorded_at <= T` — distinct from *"what do we now believe was
 |---|---|
 | ≤ 0 (in order — the normal case) | ordinary update (§6.3) |
 | 0 < lateness ≤ `late_bound` (7 d) | **C** |
-| > `late_bound` | **record and defer**: `processed_event.disposition = 'DEFERRED_LATE'`, full signed payload kept in `deferred_payload`, state untouched. An instructor or operator can apply it explicitly, which runs C. |
+| > `late_bound` | **record and defer**: `processed_event.disposition = 'DEFERRED_LATE'`, full signed payload kept in `deferred_payload`, state untouched. An operator can apply it explicitly through the admin interface (§9.6 item 5), which runs C. |
 
-**Why C is affordable, and B is gone.** The prototype has a web client only and no offline mode (research proposal: prototype scope and out-of-scope list), so almost all lateness comes from two sources: delivery reordering of answers submitted seconds apart, which is *routine*, and instructor corrections, which are rare. For the routine case, B would down-weight a perfectly good observation for no reason and A would throw it away; C costs a recomputation over a few dozen rows. Paying an approximation to save that is a bad trade. **If an offline client is ever added, revisit this decision** — multi-day lateness would become routine and the cost profile of C changes.
+**Why C is affordable, and B is gone.** The prototype has a web client only and no offline mode (research proposal: prototype scope and out-of-scope list), so almost all lateness comes from two sources: delivery reordering of answers submitted seconds apart, which is *routine*, and deferred evidence applied by an operator, which is rare. For the routine case, B would down-weight a perfectly good observation for no reason and A would throw it away; C costs a recomputation over a few dozen rows. Paying an approximation to save that is a bad trade. **If an offline client is ever added, revisit this decision** — multi-day lateness would become routine and the cost profile of C changes.
 
 **How C works — within the learner lock (AP-2), in the same transaction as the idempotency claim (§6.2):**
 
@@ -1122,12 +1433,12 @@ Two independent version axes, and they need different handling:
 |---|---|
 | Concept renamed / re-identified | rewrite `concept_id`, emit `MIGRATION` transition |
 | Concept split A → A1, A2 | copy state to both, **widen the variance** (multiply `n` by 0.5) — we are now less sure |
-| Concepts merged A, B → C | combine as a precision-weighted average of the two posteriors |
+| Concepts merged A, B → C | **pool the evidence**: add the successes and failures of both (= evidence-weighted average); `n` is the sum. 90 % over 10 + 30 % over 2 ⇒ 9.6 / 12 = 80 %, not 60 % |
 | Concept deprecated | soft-delete: retain rows, exclude from reads |
 
 The variance widening on split is the important one: after a split we genuinely know less about each finer-grained concept than we knew about the coarse one, and the state must say so.
 
-**Precondition — LS-CR-001 (§11.4).** Every row of the table above is triggered by an explicit structural operation carrying an old→new id mapping. This module never *infers* a split or merge from ids appearing and disappearing: an unknown new id gets a prior (§3.3), and a vanished id without a `DEPRECATE` or `SPLIT`/`MERGE` operation is a contract violation — logged and alerted, with the rows retained and excluded from reads exactly as for a deprecation, so that the evidence can still be re-attached once the mapping is supplied.
+**Precondition — LS-CR-001 (§11.4).** Every row of the table above is triggered by an explicit structural operation carrying an old→new id mapping. This module never *infers* a split or merge from ids appearing and disappearing: an unknown id is handled by version (§5.5a), and a vanished id without a `DEPRECATE` or `SPLIT`/`MERGE` operation is a contract violation — logged and alerted, with the rows retained and excluded from reads exactly as for a deprecation, so that the evidence can still be re-attached once the mapping is supplied.
 
 **Model config version changed** (parameters retuned): do **not** rewrite existing state in place — the stored `(α, β)` were produced under different assumptions and are not comparable. Instead **replay** the evidence log under the new config into a shadow table, then swap. This is the payoff of AP-1, and it is also exactly the mechanism the Evaluation system's `Strategy Comparison` needs.
 
@@ -1141,15 +1452,17 @@ Migration runs as an offline job with the learner lock held per learner, in batc
 
 ### 7.1 Design rules
 
-1. **Read-only from outside.** The only write path is the evidence stream. There is no public `setMastery()`. Instructor overrides go through a separate, audited, authorization-gated endpoint.
+1. **Read-only from outside.** The only write path is the evidence stream. There is no public `setMastery()` and no override endpoint *(v0.6, decision #39)*: the system serves self-directed learners and has no instructor role. A learner who disagrees with their state changes it only by producing evidence — a probe, or a discriminating item for a misconception.
 2. **Never return a bare number.** Every mastery value ships with its confidence and evidence count. A consumer that ignores uncertainty is a bug we want to make visible, not easy.
 3. **Bulk by default.** The Adaptive Engine needs state for dozens of concepts to rank candidate activities. A per-concept API guarantees an N+1 problem.
-4. **`asOf` on every read.** Enables the Evaluation module's calibration analysis with no separate API surface.
+4. **`asOf` on every read.** Enables the Evaluation module's calibration analysis with no separate API surface. *(v0.6, C5)* `asOf` is **transaction time** — what this module knew at that instant — so evidence that arrives late never changes a past answer. Every response carries `asOf`, `modelVersion` and `ontologyVersion`; a caller that makes several reads for one decision (a diagnosis run) pins the first `asOf` and passes it on every call, so all reads see one instant.
+5. **One learner per read** *(v0.6, C5-D4)*. There is no cohort query. "All learners weak in X" is answered by the analytics warehouse, fed by `LearnerStateChanged` (§7.6), where any future analytics permissions would live (no instructor role in the prototype, decision #39). Least privilege: a compromised consumer can read one learner per call, never dump everyone; and analytic load stays off the ingest database.
 
 ### 7.2 Types
 
 ```typescript
-export type CognitiveLevel = 'REMEMBER' | 'UNDERSTAND' | 'APPLY' | 'ANALYZE';
+export type CognitiveLevel = 'REMEMBER' | 'UNDERSTAND' | 'APPLY' | 'ANALYZE'
+  | 'UNSPECIFIED';   // v0.6 — untagged item: overall mastery only, never a level, never propagated (§5.5a)
 
 export type MasteryLabel =
   | 'UNKNOWN'         // insufficient evidence — probe before concluding anything
@@ -1175,6 +1488,11 @@ export interface ConceptStateView {
 
   peakMastery:      number;
   decayApplied:     number;            // how much decay reduced the mean — for explanations
+
+  /** v0.6 (C5-D3) — direct evidence by kind; mastery stays one number, interpreting recognition vs recall is the Diagnosis Engine's. */
+  evidenceByKind:   Record<'MCQ' | 'OPEN' | 'CONVERSATION' | 'CODE', number>;
+  /** v0.6 (C6, ALE-CR-001 CR-1) — R = 2^(−Δt/h), the decay factor already computed for `mastery`. */
+  retrievability:   number;
 
   /** v0.5 — what was taught/shown, independent of belief (§3.10). null ⇒ never exposed. */
   exposure: {
@@ -1302,7 +1620,9 @@ export interface ILearnerStateService {
 | `GET` | `/learners/:id/concepts/:conceptId/trajectory` | dashboards, Evaluation |
 | `POST` | `/internal/evidence` | Evidence Module **only** — network-restricted (§9.2) |
 | `POST` | `/internal/exposure` | Evidence Module **only** — network-restricted; `ExposureEvent` (§6.1a) |
-| `POST` | `/learners/:id/overrides` | instructor role only, fully audited |
+| `GET` | `/evidence/:evidenceId?asOf=` | Diagnosis — start of a run: the signed event plus disposition, computed `w`, `modelVersion` and the transitions it caused *(v0.6, C1-D5)* |
+| `POST` | `/learners/:id/context-slices` | any model-facing consumer — conversation tutor, ALE, model inference. A read: `POST` only because the request has a body; idempotent, changes nothing *(v0.6, C9, §7.7)* |
+| `POST` | `/admin/erasure-requests`, `/admin/model-versions` | separate admin interface, not internet-facing; two-person rule (§9.6) *(v0.6)* |
 
 ### 7.5 Consumer usage patterns
 
@@ -1339,6 +1659,145 @@ const probes  = await state.getMostUncertain({ learnerId, limit: 5 });
 ```
 
 The split between `getGaps` (act on what we know) and `getMostUncertain` (find out what we don't) is the **exploit/explore** boundary. It exists in the API on purpose: the Adaptive Engine must be able to choose between teaching and diagnosing, and it cannot make that choice from a single scalar mastery number.
+
+### 7.6 Outbound events — `LearnerStateChanged` and `LearnerErased` *(v0.6, contract C7)*
+
+**Transactional outbox.** The event row is written to an `outbox` table **in the same transaction** as the state change; a separate relay publishes it immediately and retries on failure. Publishing before commit can announce a state that never existed; committing then publishing can lose the event in a crash — the outbox removes both. Delivery is at-least-once: every event has a unique `eventId` and consumers deduplicate.
+
+**`LearnerStateChanged` carries the full state, not a delta.** `{ eventId, learnerId, conceptId, cognitiveLevel, stateVersion, mastery, confidence, evidenceCount, label, transitionType, causeEventId, occurredAt, recordedAt, modelVersion, ontologyVersion }`. A delta applied twice double-counts and a lost delta leaves the consumer behind forever; a full state is idempotent and the next event heals a lost one. `stateVersion` increases per (learner, concept, level); a consumer keeps only the highest, so reordering is harmless. The state is **undecayed** — as at the change. The warehouse never re-implements decay (§5.3, one implementation); dashboards show "mastery at last practice", and current decayed mastery is read from this module's API.
+
+**`LearnerErased`.** Emitted through the same outbox when an erasure executes (§9.4, §9.6). Every consumer that received the learner's data must delete it and send a confirmation; this module tracks each request (sent → confirmed) and alerts when a confirmation is overdue. Erasure in the analytics warehouse includes its own raw evidence tables and object storage, not only what came from here (LS-CR-004).
+
+Schemas: `contracts/learner-state-changed.schema.json`, `contracts/learner-erased.schema.json`.
+
+### 7.7 Context slices — the per-conversation subgraph *(v0.6, contract C9)*
+
+**One big graph, many small ones.** The learner's full picture is one *logical* graph: the shared ontology (the replica, §5.5a) with this module's per-learner state laid over it — mastery per (concept, level), exposure, misconceptions. It is not a second database and not a graph per learner (§5.1); it is what a join of the replica and the learner tables describes. A model working with the learner — a conversational tutor, a neural model, the ALE — does not need all of it. It needs a **context slice**: a bounded projection of that graph around the concepts the conversation is about.
+
+**Three properties define it.**
+
+1. **Model-agnostic (C9-D1).** The slice is structured data: no prompt text, no tensor layout. Each consumer converts it with its own adapter (text for an LLM, a feature vector for a neural model) and passes its own limits as parameters. A new model is a new adapter on the consumer's side and no change here.
+2. **Read-only and not stored (C9-D2).** Computed on request, never persisted here, never written back to. Whatever the conversation teaches returns as an `ExposureEvent` (source `CONVERSATION`); whatever it demonstrates returns as an `EvidenceEvent` (kind `CONVERSATION`), both through the Evidence Module like any other input (§7.1 rule 1). There is exactly one write path, so there is nothing to synchronise.
+3. **Live (C9-D3).** The slice is refreshed during the conversation. The consumer sends back the cursor of its last slice and receives only what changed.
+
+**Ids, not content.** Nodes carry concept ids, never names or descriptions — this module stores no ontology content (§5.1). An adapter that needs text resolves the ids against the Domain Knowledge module.
+
+```typescript
+export type SliceReason =
+  | 'SEED'                 // the conversation is about it
+  | 'PREREQUISITE'         // reached from a seed over prerequisite edges, ≤ maxDepth hops
+  | 'DEPENDENT'            // one hop "what this unlocks" (includeDependents only)
+  | 'MISCONCEPTION_LINK';  // shares an active misconception with a seed
+
+export interface SliceNode {
+  conceptId: string;
+  reasons:   SliceReason[];
+  distance:  number;              // hops from the nearest seed; 0 for a seed
+  states:    ConceptStateView[];  // one per requested cognitive level; priors included, never omitted
+  score:     number;              // C9-D6 — need × relevance, 0..1; seeds: relevance = 1
+  recentEvidence: EvidencePointer[];  // C9-D5 — newest first, ≤ recentPerNode, direct evidence only
+  recentExposure: ExposurePointer[];  // C9-D5 — newest first, ≤ recentPerNode
+}
+
+/** C9-D5 — a pointer, never content. Fetch the text from its owner (conversation store, item bank). */
+export interface EvidencePointer {
+  eventId:      string;           // = Diagnosis evidence_id; full event via GET /evidence/:eventId
+  evidenceKind: 'MCQ' | 'OPEN' | 'CONVERSATION' | 'CODE';
+  outcome:      'CORRECT' | 'INCORRECT' | 'PARTIAL' | 'SKIPPED';
+  occurredAt:   string;
+  sourceRef?:   string;           // CONVERSATION / CODE — segment or artefact id
+  itemId?:      string;           // MCQ / OPEN
+}
+
+export interface ExposurePointer {
+  eventId:     string;
+  source:      'LESSON' | 'READING' | 'WORKED_EXAMPLE' | 'PRACTICE' | 'CONVERSATION';
+  occurredAt:  string;
+  contentRef?: string;
+}
+
+export interface SliceEdge {
+  fromConceptId: string;          // the prerequisite
+  toConceptId:   string;
+  type:          'PREREQUISITE';
+  strength:      number;          // from the replica (approved edges only, §5.5a)
+}
+
+export interface ContextSlice {
+  // read envelope (C5)
+  learnerId: string; asOf: string; modelVersion: string; ontologyVersion: string;
+  slicePolicyVersion: string;     // the membership rules below, versioned like modelVersion
+  learnerVersion:     number;     // learner_head.learner_version this slice reflects
+  mode:               'FULL' | 'DELTA';
+  fullReason?:        'NO_CURSOR' | 'CURSOR_EXPIRED' | 'MODEL_CHANGED'
+                    | 'ONTOLOGY_CHANGED' | 'POLICY_CHANGED' | 'PARAMS_CHANGED';
+  nodes:              SliceNode[];          // FULL: every member · DELTA: added or changed members only
+  edges:              SliceEdge[];          // FULL: all edges among members · DELTA: edges touching added members
+  removedConceptIds:  string[];             // DELTA only — members that left the slice
+  misconceptions:     MisconceptionView[];  // active and touching a member · DELTA: changed only
+  truncated:          boolean;
+  omittedCount:       number;
+  cursor:             string;               // opaque — send it back on the next call
+}
+
+// added to ILearnerStateService (§7.3)
+getContextSlice(q: {
+  learnerId:          string;
+  seedConceptIds:     string[];   // 1..50 concept-level ids
+  maxDepth?:          number;     // prerequisite hops; default 2, max 3
+  maxNodes?:          number;     // default 40, hard cap 200
+  minEdgeStrength?:   number;     // default 0
+  cognitiveLevels?:   CognitiveLevel[];
+  includeDependents?: boolean;    // default false
+  recentPerNode?:     number;     // C9-D5 — pointers per node and per list; default 3, 0..10
+  cursor?:            string;     // from this conversation's previous slice ⇒ delta
+}): Promise<ContextSlice>;
+```
+
+**Pointers to what happened (C9-D5).** A model often needs the learner's own words — the wrong answer from yesterday's conversation — not only the number. This module never holds that text (§1.3, the Evidence Module extracts; the conversation store keeps transcripts). Each node therefore carries pointers to its most recent **direct** evidence (`transition_type = EVIDENCE`, one entry per event however many levels it touched) and exposure, read with the existing indexes `idx_st_target` and `idx_ee_learner_concept`. The consumer fetches the sentence from the conversation store by `sourceRef`, under that store's own per-learner authorisation. The references are decrypted with the learner's DEK; after an erasure they are absent and the entry keeps only `eventId`, kind, outcome and time. A pointer changes only when its row changes, so deltas stay exact without a new rule. Direct industry evidence for including recent attempts: in Khan Academy's tutor experiments, a summary of recent attempts raised next-item correctness by 3.4% ([Khan Academy blog](https://blog.khanacademy.org/?p=21314)).
+
+**Membership** (`slicePolicyVersion` = `"1"`):
+
+1. every seed;
+2. prerequisites of the seeds up to `maxDepth` hops, over approved edges with `strength ≥ minEdgeStrength`;
+3. with `includeDependents`, the direct dependents of the seeds;
+4. concepts sharing an active misconception (activation ≥ 0.3, as `getMisconceptions`) with a seed.
+
+**Ranking (C9-D6).** When the members exceed `maxNodes`, seeds are always kept — if the seeds alone exceed it, the request is rejected (`422`) rather than silently cut — and every other member is ranked by one score, highest first:
+
+```
+score     = need × relevance
+need      = 1 − min(mastery over the node's requested levels)     -- decay already applied; a prior counts
+relevance = max over the ways the node was reached of:
+              strongest path from any seed = max ∏ edge strength   -- PREREQUISITE / DEPENDENT
+              activation of the shared misconception                -- MISCONCEPTION_LINK
+```
+
+Ties are broken by distance, then by `conceptId`, so the order is deterministic. Seeds carry `relevance = 1`. The score is returned on every node (`score`), so a consumer and the Evaluation module can see why a concept is in.
+
+Why a product and not a weighted sum: every factor is a quantity this module already holds — mastery after decay, approved edge strengths, misconception activation — so the ranking has **no tuning constants**. A weighted sum (w₁·need + w₂·misconception + w₃·decay + …, as in the literature) would add five invented weights; that is the "fixed constant standing in for a known quantity" defect this project has hit four times. Distance needs no term of its own: each hop multiplies by a strength ≤ 1, so relevance can only fall with depth.
+
+Worked example — a conversation about recursion. *Functions*: one weak edge (0.3), mastery 0.6 → 0.4 × 0.3 = **0.12**. *Stack*: two strong edges (0.9, 0.9), mastery 0.05 → 0.95 × 0.81 = **0.77**. A rank by distance alone puts *functions* first; the score puts *stack* first, which is where the learner's real gap is (decided with Kody, 2026-10-10). Checked in `verify_mastery_model.py`.
+
+`truncated` and `omittedCount` say what was left out; nothing is cut silently.
+
+**Deltas — how "only what changed" stays exact (C9-D4).** The cursor is opaque to the consumer and HMAC-signed by this module. It carries `learnerId`, `learnerVersion`, `asOf`, the seeds and parameters, `modelVersion`, `ontologyVersion` and `slicePolicyVersion`.
+
+- A cursor issued for another learner, or with a bad signature, is rejected (`400`).
+- If the model, ontology or policy version changed, any parameter other than the seeds changed, or the cursor is older than 24 hours, the answer is `FULL`, with the reason.
+- Otherwise the answer is `DELTA`. Membership is recomputed now. Added members are sent in full, departed ones are listed in `removedConceptIds`, and a remaining member is sent when **(a)** any of its rows has `changed_at_learner_version > cursor.learnerVersion`, or **(b)** its label now differs from its label at `cursor.asOf`. Rule (b) covers decay, which changes values without any write. An unchanged row is the same row at both instants, so both labels are computed from it with no history lookup. Every value in a delta is computed at the new `asOf`.
+
+Why (b) is limited to labels: inside one conversation, decay is negligible as a number and decisive only at a label boundary. One hour at the default 14-day half-life is a decay factor of 2^(−1/336) = 0.99794. A concept at 0.85 backed by 20 observations (α = 17, β = 3) moves to 0.84989 in that hour, and across all reachable states the mean moves by less than 1 − 0.99794 ≈ 0.0021 (checked in `verify_mastery_model.py`). A consumer sees the new value whenever the node is sent, and it is always sent when the label changes.
+
+**`learner_version`.** `learner_head` holds one counter per learner. Every write transaction for a learner — evidence, exposure, propagation, re-fold, migration — increments it **exactly once** and stamps every row it touches with the new value in `changed_at_learner_version`. It costs no contention: the transaction already holds the per-learner lock (AP-2). It is distinct from the per-tuple `stateVersion` of §7.6, which orders events for one tuple; `learner_version` orders *everything* for one learner, which is what "what changed since" needs.
+
+**Cost.** Membership is a breadth-first walk over the replica, which is small for one institution and cached in process per `ontologyVersion`. Learner data is one indexed read, `WHERE learner_id = $1 AND concept_id = ANY($2)`, plus decay in the application (§5.3). The cache of §8.3 applies unchanged. A slice of 40 concepts costs about what a `getState` of 40 concepts costs, once per conversation turn.
+
+**Security.** The same controls as every read: one learner per call, the caller must be authorised for that learner, RLS underneath (§9.3). The hard caps (200 nodes, depth 3, 50 seeds) bound the cost of a call. The cursor's HMAC key is held in KMS with the other keys (§9.2.1); the cursor carries ids and versions only, no learner state. What is sent onward to an *external* model provider is the consumer's responsibility (LS-CR-005).
+
+**Tracing what the model saw.** Evidence and exposure produced in a conversation carry the optional `basedOnLearnerVersion` (C1/C2 amendment): the `learnerVersion` of the slice the model was looking at. It is recorded with the event and never used by the update math. It lets the Evaluation and Diagnosis modules ask "what did the system believe when it chose this?"
+
+Schemas: `contracts/context-slice-request.schema.json`, `contracts/context-slice.schema.json`.
 
 ---
 
@@ -1396,7 +1855,7 @@ Expected hit rate is high: a diagnosis cycle issues several reads for the same l
 | Graph traversal latency in the hot path | cross-service call per event | **replicate the ontology locally** (§5.5) — removes the call entirely. Interim: fetch before the lock, cache by `ontology_version` |
 | Lock contention on a hot learner | rapid successive submissions | 64-bit lock keys (§6.2.1); micro-batching; ultimately Kafka partitioning |
 | Transition table growth | append-only by design | monthly partitions, detach + archive after 12 months |
-| Cross-learner analytical scans | Evaluation module | run against a read replica, never the primary |
+| Cross-learner analytical scans | Evaluation module | run against a read replica, never the primary; cohort questions from people go to the analytics warehouse (§7.6) |
 
 ### 8.5 Failure modes
 
@@ -1405,6 +1864,7 @@ Expected hit rate is high: a diagnosis cycle issues several reads for the same l
 | Duplicate event delivery | no effect | idempotency ledger (§6.2) |
 | Crash mid-update | transaction rolls back; event redelivered | at-least-once + idempotency ⇒ exactly-once effect |
 | Graph DB / ontology replica unavailable or stale | propagation skipped, primary update still applied, event flagged `propagation_deferred` | **degrade, do not fail** — losing the primary update because a secondary enrichment is down is the wrong trade |
+| Unknown concept id on an event | `PENDING_ONTOLOGY` if the event's ontology is newer than the replica (resync, then apply), else `UNKNOWN_CONCEPT` to dead letter | §5.5a — never applied with a prior, since the id may be a topic *(v0.6)* |
 | Signature verification fails | event rejected before any state is touched; security alert | investigate; never "accept and flag" — an unverified event is not evidence |
 | Snapshot table corrupted | reads wrong | rebuild by replaying `state_transition` (AP-1) |
 | Model config bug ships | state drifts | replay under corrected config into a shadow table, then swap (§6.6) |
@@ -1429,7 +1889,7 @@ Learner state is a personal educational record and, under GDPR, the basis of aut
 | **T5** | Erasure request vs. immutable log | Compliance | Certain | crypto-shredding (§9.4) |
 | **T6** | Resource exhaustion — unbounded `getState` / `getHistory` | Medium | Medium | mandatory `limit` with server-side cap; pagination; per-token rate limit |
 | **T7** | Replay of a captured evidence event | Medium | Low | idempotency ledger makes replay a no-op (§6.2) |
-| **T8** | Privilege escalation via the override endpoint | High | Low | separate role, mandatory reason string, immutable audit, alert on volume |
+| **T8** | *(removed in v0.6, decision #39)* Privilege escalation via an override endpoint | — | — | no override endpoint exists; the id is kept so later references stay stable |
 
 ### 9.2 T1 — Evidence poisoning is the primary threat
 
@@ -1465,8 +1925,8 @@ interface SignedEvidenceEvent {
 
 Implementation details that decide whether this actually works:
 
-- **Canonicalisation is where signature schemes break.** Signing `JSON.stringify(payload)` is a bug: key order, unicode escaping, and number formatting all vary between serialisers and languages, producing valid events that fail verification and — worse — pushing teams to "fix" it by verifying a re-serialised copy, which voids the guarantee. Use **JCS (RFC 8785)** or sign a hash over an explicitly ordered field list. Specify this in the contract, not in prose.
-- **Sign the whole semantic payload**, including `eventId`, `learnerId`, `attemptId`, `outcome`, `weight` and `occurredAt`. A signature covering only some fields lets an attacker rewrite the rest.
+- **Canonicalisation is where signature schemes break.** Signing `JSON.stringify(payload)` is a bug: key order, unicode escaping, and number formatting all vary between serialisers and languages, producing valid events that fail verification and — worse — pushing teams to "fix" it by verifying a re-serialised copy, which voids the guarantee. Use **JCS (RFC 8785)** or sign a hash over an explicitly ordered field list. Specify this in the contract, not in prose. *(v0.6: the v1.0 order is `x-canonical-order` in `contracts/evidence-event.schema.json`.)*
+- **Sign the whole semantic payload**, including `schemaVersion`, `eventId`, `learnerId`, `attemptId`, `outcome`, `sourceReliability` and `occurredAt`. A signature covering only some fields lets an attacker rewrite the rest.
 - **Ed25519 over RSA** — small signatures (64 bytes), fast verification (~50 µs), no parameter-choice footguns. Verification cost is irrelevant next to a database transaction.
 - **Sign the canonical bytes directly. No pre-hash.** Ed25519 already hashes its input internally (SHA-512, per RFC 8032), so "SHA-256 the canonical form, then sign the digest" and "sign the canonical form" are *both* workable schemes — and they are not interoperable. If the Evidence Module implements one and Learner State verifies the other, **nothing will ever verify**, and the failure presents as a key-management or canonicalisation problem, which is where the debugging week goes. The contract says: `Ed25519_sign(privateKey, canonicalBytes)`, no intermediate digest. SHA-256 appears in this system in exactly one other place — `outcome_digest` (§6.2) — and the two must not be conflated in the P0 contract.
 - **Key custody composes with Ed25519 on both major clouds**, which was not true until recently and is worth stating so nobody re-litigates the curve choice: Google Cloud KMS exposes `EC_SIGN_ED25519`, and AWS KMS added Ed25519 signing in November 2025. The prototype uses a locally generated dev keypair (§10.1); neither cloud is a dependency before P8.
@@ -1514,6 +1974,8 @@ RLS fails **silently**: a misconfigured policy does not error, it simply returns
 | `learner_misconception_state` | active misconceptions |
 | `processed_event` | `deferred_payload` holds full signed evidence events (§6.5) |
 | `exposure_event`, `learner_concept_exposure` | what the learner was taught, and when *(v0.5, §3.10)* |
+| `learner_head` | the learner's change counter — reveals how active the learner is *(v0.6, §7.7)* |
+| `learner_private_concept`, `learner_private_edge` | concepts extracted from the learner's own conversations, names DEK-encrypted *(v0.6, #34, §5.7)* |
 
 Policy on each: `USING (learner_id = current_setting('app.learner_id', true)::uuid)`. If the variable is unset, `current_setting(..., true)` returns NULL, the comparison is NULL, and **no rows** are returned — fail closed.
 
@@ -1552,8 +2014,9 @@ GDPR Art. 17 requires deletion; AP-1 requires immutability. These are genuinely 
 | `processed_event.deferred_payload` | **encrypted** (`BYTEA`) | the full signed event — `learnerId`, `attemptId`, answer metadata |
 | `α`, `β`, `outcome`, `weight`, `responsibility_q`, `concept_id`, `cognitive_level`, `transition_type` | plaintext | the statistical residue the Evaluation module needs; not identifying on its own |
 | `occurred_at`, `recorded_at` | plaintext — **stated limitation** | `recorded_at` is the partition key and `occurred_at` drives replay order; neither can be encrypted |
+| `state_transition.source_ref` | **encrypted** (`BYTEA`) | points to the learner's own conversation segment or code *(v0.6, C9-D5)* |
 | `exposure_event.content_ref`, `exposure_event.evidence_signature` | **encrypted** (`BYTEA`) | which lesson, and when, is as identifying as which item *(v0.5)* |
-| `learner_concept_state`, `learner_misconception_state`, `learner_concept_exposure` | **hard-deleted** on erasure | derived read models (AP-1) — deleting a cache is not mutating the record |
+| `learner_concept_state`, `learner_misconception_state`, `learner_concept_exposure`, `learner_head`, `learner_private_concept`, `learner_private_edge`, the learner's `candidate_mention` rows *(v0.6)* | **hard-deleted** on erasure | derived read models (AP-1) — deleting a cache is not mutating the record |
 | Read-through cache (§8.3) | **purged** on erasure | otherwise it serves the erased learner's state until TTL |
 
 Keys live in `learner_key (learner_id PK, wrapped_dek BYTEA NOT NULL, key_version INT NOT NULL, destroyed_at TIMESTAMPTZ)`; erasure overwrites `wrapped_dek` and stamps `destroyed_at`. Reads of an erased learner's encrypted columns return NULL, never an error.
@@ -1569,10 +2032,20 @@ What survives erasure — and should — is the pseudonymous statistical residue
 ### 9.5 Baseline controls
 
 - TLS 1.3 in transit; encryption at rest (disk-level plus column-level for the fields above).
-- All identifiers validated as UUIDs at the DTO boundary (`class-validator`); numeric parameters range-checked. Reject, do not coerce.
-- Structured audit log for: cross-subject reads, overrides, migrations, erasures. Append-only, separate retention.
+- All identifiers validated at the DTO boundary (`class-validator`): `learnerId`, `eventId` and other module-minted ids as UUIDs; concept, item and misconception ids as non-empty opaque strings from their owning module (v0.6, C1-D2), then checked against the replicas (§5.5a). Numeric parameters range-checked. Reject, do not coerce.
+- Structured audit log for: cross-subject reads, deferred-evidence applications, migrations, erasures. Append-only, separate retention.
 - No learner data in application logs — log `learner_id` only, never mastery values or item content.
 - Dependency scanning and secret scanning in CI; no credentials in config files.
+
+### 9.6 Administrative operations *(v0.6, contract C8)*
+
+Two operations change data for reasons other than evidence: **erasure** (irreversible) and a **model-version change** (rewrites every learner's state at once). Both run only through a separate admin interface that is not internet-facing, behind MFA, and every step is audit-logged (who requested, who approved, when).
+
+1. **Two different people, always.** The requester and the approver must be different accounts, so one stolen credential cannot run either operation.
+2. **Erasure.** The learner requests (a legal right); the department head approves — the approval verifies that the request is genuine, it is not discretion over the right. A **7-day cancellable wait** follows approval; then the crypto-shred of §9.4 runs and `LearnerErased` goes out (§7.6).
+3. **Model-version change.** The module owner requests. Before approval: the new version passes `verify_mastery_model.py` and the test suite, history is replayed into a shadow table, and a **comparison report** is produced (how many learners change label, and how). The department head approves on the report. The old table is kept so the change can be **rolled back**.
+4. **Swap without losing evidence.** The replay runs while ingest continues on the old table; then catch-up replays of the evidence that arrived meanwhile, each shorter than the last; then ingest pauses for seconds, a last catch-up runs, and the tables are swapped in one transaction. Evidence that arrives during the pause waits in the queue. Reads stay on the old table until the swap.
+5. **Applying deferred late evidence** *(decision #39)*. Evidence recorded as `DEFERRED_LATE` (§6.5) is applied only by an operator through this interface, never by a learner-facing role. It runs the re-fold C under the learner lock and is audit-logged with the operator, the event id and a mandatory reason. It needs no second approver: it adds a real, signed observation and changes nothing irreversibly.
 
 ---
 
@@ -1598,6 +2071,8 @@ Ordered so that **the interface others depend on ships first**, and every phase 
 **Total: 31 working days (~6 weeks)** for one developer, excluding integration time with other modules.
 
 **Critical-path note:** P0 and P1 have no dependency on any other team. Start there on day one — `IDomainGraph` (§5.4) lets you stub the ontology entirely.
+
+**Phase impact of the v0.6 contracts** (detail in the roadmap v0.5): **P0** — the eight contracts are frozen as JSON Schemas in `contracts/` (the OpenAPI spec and mock are still to build from them). **P1** — adds the weight function `W` (§11.3 #7) with test vectors. **P2** — `TEXT` concept ids, the three new dispositions, `evidence_by_kind`, replica tables. **P3** — the transactional outbox and `LearnerStateChanged` in the same transaction; `UNRESOLVED_TARGET` / `PENDING_ONTOLOGY` / `UNKNOWN_CONCEPT` handling. **P4** — the read envelope (`asOf` / `modelVersion` / `ontologyVersion`), `GET /evidence/:evidenceId`, `retrievability`. **P4.5** — covers the item-bank replica with the same mechanism. **P6** — misconceptions derived from `selectedOptionId` via the item-bank replica. **P8** — §9.6 admin operations and erasure propagation with confirmations.
 
 **Droppable under time pressure**, in this order: P6 (misconceptions — depends on the Task module anyway), P5 (propagation — everything works without it), P4.5 (the seam can be documented as design-only). **P0–P3 are not droppable**: they are the contract, the model, and the correctness core.
 
@@ -1760,11 +2235,12 @@ Three things it *can* establish, in ascending order of value:
 ### 11.3 Open questions for the team
 
 1. ~~**Concept id stability**~~ — **Resolved in v0.5** by contract LS-CR-001 (§11.4): ids are immutable and never deleted, and every structural change arrives as an explicit operation with a mapping. §6.6 migration is therefore a rare, explicitly triggered event rather than something this module has to detect.
-2. **Cognitive-level tagging** — will the Task module tag every item with a Bloom level? If not, the `cognitive_level` dimension degrades to a single default value and the Cognitive Gap Analyzer cannot function.
-3. **Evidence weighting** — who computes `weight`, and from what? If the Evidence Module does not supply it, this module needs a default policy, and that policy becomes an unowned assumption.
+2. ~~**Cognitive-level tagging**~~ — **Resolved in v0.6** (§5.5a, C4-D2): untagged targets are `UNSPECIFIED` — counted in overall mastery, never in a level, never propagated — and reads report how much evidence is untagged. No default level is invented.
+3. ~~**Evidence weighting**~~ — **Resolved in v0.6** (§6.1, C1-D4): this module computes `w`; the Evidence Module supplies only `sourceReliability`. The formula itself is #7.
 4. ~~**Multi-tenancy**~~ — **Resolved in v0.5: single-tenant.** The prototype serves one institution. The irreversible half was already settled in v0.4 and stays: `tenantId` is carried inside the signed envelope (§6.1), so the log records it. The reversible half is now decided rather than deferred: **no physical `tenant_id` column** in keys, indexes or RLS policies. Revisit trigger: a second institution — at which point AP-1 makes the retrofit a schema migration plus a replay (§6.6), not a data-recovery problem.
 5. ~~**Late evidence bound**~~ — **Resolved in v0.5** (§6.5): `late_bound` = 7 days. Within it, late evidence is applied exactly by re-folding the affected tuples; beyond it, it is recorded with `disposition = 'DEFERRED_LATE'` and applied only explicitly. Revisit if an offline client is added.
 6. ~~**Partial credit semantics**~~ — **Resolved in v0.5** (§3.4 step 3): credit-weighted mixture of the correct and incorrect responsibilities. v0.4's "correct answer at reduced weight" is rejected — it made every partial answer, however low, raise mastery.
+7. ~~**The weight formula `W`**~~ — **Resolved in v0.6** (§3.4 step 4, change #26): `sourceReliability` × (hint ? `h_hint` : 1) × (GUESSED ? 0 : 1) on the correct part; `sourceReliability` alone on the incorrect part. One assumed constant, `h_hint`, sensitivity-checked.
 
 ### 11.4 Cross-team contract requests
 
@@ -1772,7 +2248,7 @@ Requests this module makes of other modules. Each one is a precondition for a na
 
 #### LS-CR-001 — Concept-id stability (to: Domain Knowledge module)
 
-**Status:** requested 2026-10-06 · **Needed by:** P2 · **Unblocks:** §6.6, risk R2, §11.3 #1
+**Status:** requested 2026-10-06 · **agreed 2026-10-10** — same owner (#28), now an internal contract · **Needed by:** P2 · **Unblocks:** §6.6, risk R2, §11.3 #1
 
 1. **An id is forever.** A `concept_id` (and a `misconception_id`) once published is never reused, never reassigned to a different concept, and never deleted. A concept that is withdrawn is marked `DEPRECATED`; its id remains resolvable through `IDomainGraph`.
 2. **Structural changes are explicit operations.** The `OntologyChanged` changeset (§5.5) carries one typed operation per change, each with the full old→new mapping:
@@ -1797,6 +2273,36 @@ Requests this module makes of other modules. Each one is a precondition for a na
 
 **Why it is needed.** Without it, "never taught" and "taught but not acquired" are indistinguishable in Learner State, and the Diagnosis Engine cannot choose between teaching and re-teaching differently.
 
+#### LS-CR-003 — Evidence contract v1.0 (to: Evidence Module, Diagnosis Engine)
+
+**Status:** drafted 2026-10-09 · **Needed by:** P0 · **Unblocks:** §6.1, §11.3 #3, ALE-CR-004
+
+1. Emit evidence per `contracts/evidence-event.schema.json` v1.0, signed per §9.2.1 over `x-canonical-order`.
+2. Set `evidenceKind` and send the fields it requires; send the optional `confidence` / `secondChoiceOptionId` / `reasonType` whenever they were captured.
+3. Send `sourceReliability` (how sure the source or extraction is), **never a weight**.
+4. Target concept-level ids only; resolving a topic-level tag to concepts is upstream's job (anything above concept level is ledgered as `UNRESOLVED_TARGET`).
+5. **Diagnosis Engine:** use `eventId` as `evidence_id`, and read evidence (with this module's interpretation) from Learner State by that id.
+6. *(v0.6)* Echo the ALE's `interventionId` on evidence when the attempt came from a plan item; send `cognitiveLevel = UNSPECIFIED` rather than a guessed level.
+
+#### LS-CR-004 — Replication, events and erasure (to: Domain Knowledge, Task, Diagnosis / analytics)
+
+**Status:** drafted 2026-10-09 · **Needed by:** P2 (replicas), P3 (outbox) · **Unblocks:** §5.5a, §7.6, §9.6
+
+1. **Domain Knowledge:** the concept-level `taxonomy_id` is the concept id — minted once, never derived from the name (LS-CR-001). Publish `OntologyChanged` per `contracts/ontology-changed.schema.json`, with `level` and `parentId` on every node, approved edges only, each with a `strength`; serve a full snapshot on request; expose version + checksum for nightly reconciliation.
+2. **Task:** publish `ItemBankChanged` (same schema, `kind = ITEM_BANK`) with the option → misconception map, versioned the same way.
+3. **Analytics warehouse (Diagnosis owner):** consume `LearnerStateChanged` as the source of learner state (keep the highest `stateVersion`; do not recompute mastery or decay); answer cohort questions there; on `LearnerErased` delete the learner's data — including your own raw evidence tables and object storage — and send a confirmation.
+
+#### LS-CR-005 — Context slices (to: every model-facing consumer — conversation tutor / Generation, ALE, model inference)
+
+**Status:** drafted 2026-10-10 · **Needed by:** P4 · **Unblocks:** §7.7
+
+1. **Ask for a slice, then refresh it with the cursor.** Request a slice with the conversation's seed concepts when it starts; at each turn boundary send the cursor back with the current seeds. Do not poll faster than turns: nothing changes between them that you can act on.
+2. **The slice is read-only.** Never write state back. What the conversation taught goes to the Evidence Module as an `ExposureEvent` (source `CONVERSATION`); what the learner demonstrated goes as an `EvidenceEvent` (kind `CONVERSATION`). Set `basedOnLearnerVersion` on both.
+3. **The adapter is yours.** Converting the slice to your model's input (prompt text, features) belongs to you; resolve concept names from the Domain Knowledge module. Send your size limits as `maxNodes` / `maxDepth` rather than truncating afterwards.
+4. **Minimise what leaves the system.** Never send `learnerId`, the cursor, event ids or the `sourceRef` / `itemId` / `contentRef` pointers to an external model provider — the pointers are for fetching text from the conversation store and the item bank, not for the prompt. Send only what the model needs to reason: concept names, labels, values and, where fetched, the learner's own words.
+5. **Do not keep slices.** Hold a slice for the length of the session at most. Logs may keep `learnerVersion` and concept ids. A consumer that persists slice content becomes a consumer of `LearnerErased` and must confirm erasure (§7.6).
+6. **Open question for the conversation owner:** is evidence emitted after every turn, or only at the end of a task or stage? It decides how often a refresh is worth asking for.
+
 ---
 
 ## Appendix A — Reference Implementation of the Functional Core
@@ -1813,6 +2319,7 @@ export interface BetaState {
 
 export interface ModelConfig {
   nMax: number;          // 30
+  hHint: number;         // 0.5 — v0.6, weight of the correct part after a hint (an assumption, §3.9)
   kappa: number;         // 1.0  spacing coefficient
   masteryThreshold: number; // 0.7
   masteryCredibility: number; // 0.8
@@ -1837,7 +2344,9 @@ export function decay(s: BetaState, now: Date, cfg: ModelConfig): BetaState {
 export function update(
   s: BetaState,
   obs: { credit: number;  // 1 = CORRECT, 0 = INCORRECT, partialCredit for PARTIAL (§3.4)
-         weight: number; slip: number; guess: number;
+         sourceReliability: number;                          // v0.6 — replaces `weight`; W is computed below
+         reasonType?: 'KNEW' | 'RECALLED' | 'ELIMINATED' | 'GUESSED';
+         slip: number; guess: number;
          hadInstruction: boolean; learnRate: number },
   now: Date,
   cfg: ModelConfig,
@@ -1851,11 +2360,13 @@ export function update(
   // Step 3 — responsibility: P(knew | observation), credit-weighted mixture
   const qCorrect   = (p * (1 - obs.slip)) / (p * (1 - obs.slip) + (1 - p) * obs.guess);
   const qIncorrect = (p * obs.slip)       / (p * obs.slip       + (1 - p) * (1 - obs.guess));
-  const q = obs.credit * qCorrect + (1 - obs.credit) * qIncorrect;
+  const q = obs.credit * qCorrect + (1 - obs.credit) * qIncorrect;   // reported on the transition
 
-  // Step 4 — weighted Beta update
-  let alpha = d.alpha + obs.weight * q;
-  let beta  = d.beta  + obs.weight * (1 - q);
+  // Step 4 — weighted Beta update, component-wise with W (v0.6)
+  const { wCorrect, wIncorrect } = evidenceWeights(obs, cfg);
+  const c = obs.credit;
+  let alpha = d.alpha + wCorrect * c * qCorrect       + wIncorrect * (1 - c) * qIncorrect;
+  let beta  = d.beta  + wCorrect * c * (1 - qCorrect) + wIncorrect * (1 - c) * (1 - qIncorrect);
 
   // Step 5 — BKT learning transition: shift the mean, preserve precision
   if (obs.hadInstruction) {
@@ -1876,6 +2387,16 @@ export function update(
     lastEvidenceAt: now,
     peakMastery: Math.max(s.peakMastery, mastery),
   };
+}
+
+/** v0.6 §3.4 step 4 — W. Guess rate, confidence and evidence kind are deliberately NOT inputs. */
+export function evidenceWeights(
+  obs: { sourceReliability: number; hadInstruction: boolean; reasonType?: string },
+  cfg: ModelConfig,
+): { wCorrect: number; wIncorrect: number } {
+  const r = obs.sourceReliability;
+  const m = (obs.hadInstruction ? cfg.hHint : 1) * (obs.reasonType === 'GUESSED' ? 0 : 1);
+  return { wCorrect: r * m, wIncorrect: r };
 }
 
 export function mean(s: BetaState): number { return s.alpha / (s.alpha + s.beta); }
