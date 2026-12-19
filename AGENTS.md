@@ -1,5 +1,31 @@
 # Repository Agent Instructions
 
+## Framework Conventions and Minimal Configuration
+
+- Prefer native framework capabilities and sensible defaults over custom implementations and redundant configuration.
+- Follow the framework's established conventions and idiomatic coding practices.
+- Do not override default behavior unless there is a concrete functional, architectural, security, or contractual requirement.
+- Avoid unnecessary decorators, wrappers, abstractions, and configuration.
+- Keep controllers minimal and delegate application operations to services.
+- Use standard framework exception handling and HTTP response behavior unless the API contract requires otherwise.
+- Do not introduce custom response envelopes, such as `{ success: true }`, unless they provide meaningful information or are part of an explicitly approved contract.
+- Prefer clear type inference when the return type is obvious, while explicitly defining types at public boundaries when necessary.
+- Before overriding framework defaults, explain the reason and the benefits of doing so.
+- Apply Convention over Configuration, KISS, and YAGNI consistently.
+
+### Swagger / OpenAPI Conventions
+
+- Keep Swagger documentation minimal, consistent, and focused on API usability.
+- Use `@ApiTags` to group controllers.
+- Use `@ApiOperation` to provide a concise description of each endpoint.
+- Use `@ApiProperty` and `@ApiPropertyOptional` to document request DTO fields.
+- Document request examples and field constraints when useful.
+- Rely on NestJS and Swagger default response documentation.
+- Do not add explicit response decorators such as `@ApiCreatedResponse`, `@ApiOkResponse`, or `@ApiBadRequestResponse` unless required by an explicitly approved API contract.
+- Keep API documentation separate from validation and business logic.
+- Avoid custom Swagger decorators and unnecessary documentation abstractions.
+- Apply these conventions consistently across all NestJS services exposing HTTP APIs.
+
 ## Diagnosis Engine
 
 For work under `services/diagnosis/`:
