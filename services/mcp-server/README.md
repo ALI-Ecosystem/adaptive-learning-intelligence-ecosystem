@@ -5,6 +5,28 @@ mode-policy retrieval tool.
 `recordLearningInteraction` records learning-related interactions across any domain
 and appends JSONL. An interaction may contain evidence of understanding, but the
 interaction alone never establishes mastery or lack of understanding.
+
+### Gateway forwarding
+
+Copy `.env.example` to `.env` in this directory and set `GATEWAY_BASE_URL`, or
+provide it through the MCP host environment. Native Node.js environment loading
+resolves this optional file relative to the server module, independently of the
+working directory. Inherited environment values take precedence. The default is
+`http://localhost:3008`. Restart the MCP host after configuration changes.
+
+One `GatewayClient` is created in the existing stdio server factory and reused.
+After saving JSONL, `recordLearningInteraction` starts a fire-and-forget POST to
+`/learning-interactions` with `{ source: 'mcp', payload: record }`. The payload is
+the complete saved record, including `tool`, `invocationId`, and `timestamp`.
+
+The original MCP response contract is preserved: `success: true` means local
+persistence succeeded and does not confirm gateway delivery or downstream processing.
+The tool returns without waiting for the gateway response. Promise rejections are
+explicitly handled and log only a generic warning and invocation ID to stderr;
+no payloads or Axios errors are logged. Local persistence failures keep the existing
+MCP error and skip forwarding. The client's 5-second timeout applies only to the
+background request. Delivery is best-effort: process shutdown may interrupt pending
+requests, and there are no queues, retries, replay, or delivery guarantees.
 `getLearningModeInstructions` returns a focused policy after an explicit mode
 switch without storing mode state. `getApprovedLearningMaterial` returns one controlled Markdown fixture for a
 source-grounding proof of concept. `getLearningGuidance` returns one matching
@@ -84,6 +106,10 @@ npm.cmd run measure:instructions
 The test covers a simple question, correct understanding, a possible misconception,
 assisted practice correction, and privacy-minimized text. It verifies real MCP
 writes, rejected inputs, old-log append compatibility, and metadata-only stderr.
+An isolated local HTTP server verifies complete gateway payloads, the original MCP
+response contract, and tool completion while the gateway response is withheld.
+It also checks sanitized asynchronous HTTP, timeout, connection, and separate local
+persistence failures without contacting a real gateway.
 The guidance test verifies Docker, Redis, BeaconNode and unknown-topic behavior,
 including fixture-backed recommendations and explicit missing-file failure.
 Temporary logs are removed; no interactive Codex session is launched. Use

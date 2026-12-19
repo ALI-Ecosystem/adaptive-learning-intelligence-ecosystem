@@ -1,7 +1,9 @@
 ﻿import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,10 +14,31 @@ const logPath = join(directory, 'events.jsonl');
 const savedForLaterPath = join(directory, 'saved-for-later.json');
 const legacy = '{"tool":"whenActive","provenance":"ai_reported_unverified","reason":"Historical synthetic record"}\n';
 await writeFile(logPath, legacy);
+const forwarded = [];
+let holdResponse = false;
+let heldResponse;
+const gateway = createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  forwarded.push({ method: req.method, url: req.url, body: JSON.parse(body) });
+  if (holdResponse) { heldResponse = res; return; }
+  res.writeHead(201).end();
+});
+gateway.listen(0, '127.0.0.1');
+await once(gateway, 'listening');
+const waitFor = async (predicate) => {
+  const deadline = Date.now() + 7000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'Timed out waiting for background forwarding.');
+    await delay(10);
+  }
+};
 const child = spawn(process.execPath, ['dist/index.js'], {
   cwd: fileURLToPath(new URL('../', import.meta.url)),
   env: {
     ...process.env,
+    GATEWAY_BASE_URL: `http://127.0.0.1:${gateway.address().port}`,
+    NO_PROXY: '127.0.0.1',
     ALI_MCP_LOG_PATH: logPath,
     ALI_MCP_SAVED_FOR_LATER_PATH: savedForLaterPath,
   },
@@ -472,6 +495,7 @@ try {
   assert.ok(bytes.startsWith(legacy));
   const records = bytes.trim().split('\n').slice(1).map((line) => JSON.parse(line));
   assert.equal(records.length, events.length);
+  await waitFor(() => forwarded.length === events.length);
   records.forEach((record, index) => {
     const { tool, invocationId, timestamp, ...input } = record;
     assert.equal(tool, 'whenActive');
@@ -479,12 +503,55 @@ try {
     assert.ok(Number.isFinite(Date.parse(timestamp)));
     assert.deepEqual(input, events[index]);
     assert.deepEqual(returned[index], { success: true, ...record });
+    assert.deepEqual(forwarded[index], {
+      method: 'POST', url: '/learning-interactions', body: { source: 'mcp', payload: record },
+    });
   });
+  // The gateway withholds its response until AFTER the MCP reply is received.
+  holdResponse = true;
+  const asynchronous = await request('tools/call', {
+    name: 'recordLearningInteraction', arguments: event('Synthetic asynchronous delivery'),
+  });
+  const { success, ...asyncRecord } = JSON.parse(asynchronous.result.content[0].text);
+  assert.equal(success, true);
+  assert.ok(!asynchronous.result.isError);
+  assert.equal('gatewayDelivered' in asyncRecord, false);
+  await waitFor(() => heldResponse !== undefined);
+  assert.equal(heldResponse.writableEnded, false, 'MCP must reply before the gateway does.');
+  heldResponse.writeHead(503).end('Synthetic private response: do not log');
+  await waitFor(() => stderr.includes('Could not forward activation ' + asyncRecord.invocationId));
+  const savedAfterFailure = (await readFile(logPath, 'utf8')).trim().split('\n');
+  assert.deepEqual(JSON.parse(savedAfterFailure.at(-1)), asyncRecord);
+  heldResponse = undefined;
+  const timeout = await request('tools/call', {
+    name: 'recordLearningInteraction', arguments: event('Synthetic background timeout'),
+  });
+  const timeoutRecord = JSON.parse(timeout.result.content[0].text);
+  assert.equal(timeoutRecord.success, true);
+  await waitFor(() => stderr.includes('Could not forward activation ' + timeoutRecord.invocationId));
+  gateway.closeAllConnections();
+  await new Promise((resolve) => gateway.close(resolve));
+  const unavailable = await request('tools/call', {
+    name: 'recordLearningInteraction', arguments: event('Synthetic unavailable gateway'),
+  });
+  const unavailableRecord = JSON.parse(unavailable.result.content[0].text);
+  assert.equal(unavailableRecord.success, true);
+  await waitFor(() => stderr.includes('Could not forward activation ' + unavailableRecord.invocationId));
+  await rm(logPath);
+  await mkdir(logPath);
+  const localFailure = await request('tools/call', {
+    name: 'recordLearningInteraction', arguments: event('Synthetic persistence failure'),
+  });
+  assert.equal(localFailure.result.isError, true);
+  assert.equal(localFailure.result.content[0].text, 'Could not persist activation.');
+  assert.equal((stderr.match(/Could not forward activation/g) ?? []).length, 3);
   // Short replies such as "1" can occur inside UUIDs; validate entire log lines.
   for (const line of stderr.trim().split(/\r?\n/).filter(Boolean)) {
     assert.ok(
       /^\[recordLearningInteraction\] Saved activation [0-9a-f-]{36}$/.test(line)
+        || /^\[recordLearningInteraction\] Could not forward activation [0-9a-f-]{36} to gateway\.$/.test(line)
         || [
+          '[recordLearningInteraction] Could not persist activation.',
           '[completeSavedItem] Could not update saved item.',
           '[listSavedForLater] Could not read saved items.',
           '[saveForLater] Could not persist saved item.',
@@ -494,10 +561,13 @@ try {
   }
   console.log('PASS: ' + events.length + ' MCP writes and ' + invalid.length + ' rejected inputs; purpose/context fixtures, conversation requires none, both exercise modes accept all six formats, seven-field contract and intended answers preserved. Live AI mode classification and opt-out activation require a live host test.');
   console.log('Example JSONL: ' + JSON.stringify(records[0]));
+  console.log('PASS: original MCP response contract, exact forwarded records, response before gateway completion, sanitized asynchronous HTTP/timeout/connection errors, and separate persistence failure.');
   console.log('PASS: all six existing MCP tools plus focused mode-policy retrieval register and invoke independently; Save for Later remains separate from learning events and the existing four-mode material/guidance policy. Actual AI invocation, natural-language matching, conversation-mode transitions and UI require manual Codex tests.');
 } finally {
   const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
   if (exited) { const timer = setTimeout(() => child.kill(), 2000); child.stdin.end(); try { await exited; } finally { clearTimeout(timer); } }
   lines.close();
+  gateway.closeAllConnections();
+  if (gateway.listening) await new Promise((resolve) => gateway.close(resolve));
   await rm(directory, { recursive: true, force: true });
 }
