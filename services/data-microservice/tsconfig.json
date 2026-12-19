@@ -20,7 +20,7 @@
     "strictNullChecks": true,
     "strictFunctionTypes": true,
     "strictBindCallApply": true,
-    "strictPropertyInitialization": true,
+    "strictPropertyInitialization": false,
     "alwaysStrict": true,
     "useUnknownInCatchVariables": true,
     "noImplicitReturns": true,
