@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
+    "axios": "^1.22.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {

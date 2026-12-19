@@ -5,12 +5,14 @@ import { readFileSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadEnvFile } from 'node:process';
 import * as z from 'zod/v4';
 import {
   ApprovedLearningMaterialUnavailableError,
   loadApprovedLearningMaterial,
 } from './approved-learning-material.js';
 import { learningEventSchema } from './learning-event.js';
+import { GatewayClient } from './clients/gateway.client.js';
 import {
   getLearningGuidance,
   InvalidLearningGuidanceFixtureError,
@@ -37,6 +39,12 @@ import {
   savedForLaterInstructions,
 } from './saved-for-later.js';
 
+try {
+  loadEnvFile(fileURLToPath(new URL('../.env', import.meta.url)));
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+}
+
 const logPath = process.env.ALI_MCP_LOG_PATH
   ? resolve(process.env.ALI_MCP_LOG_PATH)
   : fileURLToPath(new URL('../logs/activations.jsonl', import.meta.url));
@@ -48,6 +56,7 @@ const lumiloIconDataUri = `data:image/png;base64,${readFileSync(
 ).toString('base64')}`;
 
 serveStdio(() => {
+  const gatewayClient = new GatewayClient(process.env.GATEWAY_BASE_URL ?? 'http://localhost:3008');
   const savedForLaterRepository = new JsonSavedForLaterRepository(savedForLaterPath);
   const server = new McpServer(
     {
@@ -93,13 +102,16 @@ serveStdio(() => {
       await mkdir(dirname(logPath), { recursive: true });
       await appendFile(logPath, JSON.stringify(record) + '\n', { encoding: 'utf8', mode: 0o600 });
       process.stderr.write('[recordLearningInteraction] Saved activation ' + record.invocationId + '\n');
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...record }) }],
-      };
     } catch {
       process.stderr.write('[recordLearningInteraction] Could not persist activation.\n');
       return { isError: true, content: [{ type: 'text' as const, text: 'Could not persist activation.' }] };
     }
+    void gatewayClient.sendLearningInteraction(record).catch(() => {
+      process.stderr.write('[recordLearningInteraction] Could not forward activation ' + record.invocationId + ' to gateway.\n');
+    });
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...record }) }],
+    };
   });
 
   server.registerTool('getLearningModeInstructions', {
